@@ -1,0 +1,19 @@
+diff --git a/apps/brush-app/src/lib.rs b/apps/brush-app/src/lib.rs
+--- a/apps/brush-app/src/lib.rs
++++ b/apps/brush-app/src/lib.rs
+@@ -1,10 +1,13 @@
+ #![recursion_limit = "256"]
++#![allow(unexpected_cfgs)]
+ 
+ // Platform-specific modules.
+-#[cfg(target_os = "android")]
++#[cfg(all(target_os = "android", not(splatlab)))]
+ mod android;
++#[cfg(all(target_os = "android", splatlab))]
++mod splatlab;
+ #[cfg(target_family = "wasm")]
+ pub mod wasm;
+ 
+-#[cfg(any(target_family = "wasm", target_os = "android"))]
++#[cfg(any(target_family = "wasm", all(target_os = "android", not(splatlab))))]
+ mod ui;

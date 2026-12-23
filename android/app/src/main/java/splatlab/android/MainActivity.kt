@@ -1,0 +1,247 @@
+package splatlab.android
+
+import android.Manifest
+import android.content.Intent
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import java.io.File
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
+import androidx.core.content.edit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import splatlab.*
+
+internal val emulatorCamera get() = android.os.Build.HARDWARE in setOf("ranchu","goldfish")
+
+class MainActivity : ComponentActivity() {
+    private val updates by viewModels<Updates>()
+    private val trainer by viewModels<Reconstruction>()
+    private var preparingDemo by mutableStateOf(false)
+    private val prefs by lazy { getSharedPreferences("replay", MODE_PRIVATE) }
+    private val synthetic by lazy {
+        val scan = SyntheticScan()
+        Replay(scan).apply { seek(prefs.getInt("cursor", scan.frames.size).coerceIn(0, scan.frames.size)) }
+    }
+    private var scans by mutableStateOf(emptyList<File>())
+    private var simulate by mutableStateOf(emulatorCamera)
+    private var mode by mutableStateOf<String?>(null)
+    private var selected by mutableStateOf<String?>(null)
+
+    override fun onResume() {
+        super.onResume()
+        scans = filesDir.resolve("scans").listFiles().orEmpty()
+            .filter { !it.isHidden && it.resolve("manifest.json").isFile }.sortedByDescending { it.name }
+    }
+
+    private var splatUri by mutableStateOf<Uri?>(null)
+    private val openSplat = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) splatUri = uri
+    }
+
+    private val dataset = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val id = selected
+        if (uri != null && id != null) {
+            saveOutput(uri) { writeDataset(filesDir.resolve("scans/$id"),it) }
+        }
+    }
+
+    private val save = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri -> if (uri != null) export(uri) }
+
+    private fun export(uri: Uri, file: File = cacheDir.resolve("export.ply")) {
+        saveOutput(uri) { out -> out.use { file.inputStream().use { input -> input.copyTo(it) } } }
+    }
+
+    private fun saveOutput(uri: Uri, writer: (java.io.OutputStream) -> Unit) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { checkNotNull(contentResolver.openOutputStream(uri,"wt")).use(writer) }
+            }
+            Toast.makeText(this@MainActivity,
+                if (result.isSuccess) "Export saved" else "Could not save export",
+                Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun demoScan() {
+        preparingDemo = true
+        lifecycleScope.launch {
+            try {
+                val folder = withContext(Dispatchers.IO) {
+                    val root = filesDir.resolve("scans")
+                    val existing = root.resolve("sim-orbit")
+                    if (existing.isDirectory) existing
+                    else saveRecording(root,existing.name,orbitRecording(2))
+                }
+                scans = (listOf(folder)+scans).distinct()
+                selected = folder.name
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity,"Could not prepare demo scan",Toast.LENGTH_LONG).show()
+            } finally { preparingDemo = false }
+        }
+    }
+
+    private var report by mutableStateOf("Camera access is optional. Replay works without it.")
+    private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        val requested = mode
+        mode = null
+        if (!allowed) {
+            report = "Camera permission denied. Replay remains available."
+            Toast.makeText(this,report,Toast.LENGTH_LONG).show()
+        } else if (requested != null) {
+            startActivity(Intent(this,CaptureActivity::class.java).putExtra("mode",requested).putExtra("simulate",simulate))
+        } else {
+            report = "Checking camera support…"
+            lifecycleScope.launch {
+                report = withContext(Dispatchers.IO) { cameraReport(this@MainActivity) }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        simulate = savedInstanceState?.getBoolean("simulate") ?: emulatorCamera
+        splatUri = savedInstanceState?.getString("splat")?.let(Uri::parse)
+        selected = savedInstanceState?.getString("scan")
+        mode = savedInstanceState?.getString("mode")
+        val updater = updates
+        setContent {
+            var settings by rememberSaveable { mutableStateOf(false) }
+            var inReplay by rememberSaveable { mutableStateOf(false) }
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                val id = selected
+                val uri = splatUri
+                if (uri != null) {
+                    SplatViewer(uri) { splatUri = null }
+                } else if (id != null) {
+                    SavedScan(filesDir.resolve("scans/$id"), { selected = null },
+                        { dataset.launch("scan-$id.zip") }, { launchPly(it,id) },trainer,{ splatUri = Uri.fromFile(it) },::export)
+                } else if (inReplay) {
+                    BackHandler { inReplay = false }
+                    Studio(synthetic, "F0", onCursor = { cursor ->
+                        prefs.edit { putInt("cursor", cursor) }
+                    }) {
+                        launchPly(synthetic,"F0")
+                    }
+                } else {
+                    MaterialTheme(colorScheme = labColors) {
+                        Surface(Modifier.fillMaxSize()) {
+                            if (!settings) {
+                                Library(scans,preparingDemo,updater.release != null,{ settings = true },
+                                    { name ->
+                                        mode = name
+                                        camera.launch(Manifest.permission.CAMERA)
+                                    },{ inReplay = true },::demoScan,
+                                    { openSplat.launch(arrayOf("*/*")) },{ selected = it })
+                            } else {
+                                BackHandler { settings = false }
+                                SettingsScreen(updater,{ settings = false },{ updater.install(this@MainActivity) }) {
+                                    if (emulatorCamera) {
+                                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                            Text("Simulate depth",Modifier.weight(1f))
+                                            Switch(checked = simulate, onCheckedChange = { simulate = it })
+                                        }
+                                    }
+                                    Text(remember { deviceReport(this@MainActivity) })
+                                    OutlinedButton(onClick = { camera.launch(Manifest.permission.CAMERA) }) {
+                                        Text("Check camera and depth")
+                                    }
+                                    Text(report)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("simulate",simulate)
+        outState.putString("splat",splatUri?.toString())
+        outState.putString("scan",selected)
+        outState.putString("mode",mode)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun launchPly(replay: Replay, id: String): String {
+        val simulated = (replay.source as? ScanDirectory)?.manifest?.depthSource == SimulatedDepth.SOURCE
+        writePly(cacheDir.resolve("export.ply").outputStream(),replay.points,simulated)
+        save.launch("$id-${replay.cursor}.ply")
+        return "Drag the cloud to orbit"
+    }
+}
+
+fun readScan(folder: File) = ScanDirectory(folder) { file,w,h ->
+    val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
+    try {
+        require(bitmap.width == w && bitmap.height == h)
+        IntArray(w*h).also { bitmap.getPixels(it,0,w,0,0,w,h) }
+    } finally { bitmap.recycle() }
+}
+
+@Composable
+private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Replay) -> String,
+                      trainer: Reconstruction, open: (File) -> Unit, export: (Uri,File) -> Unit) {
+    var viewer by rememberSaveable { mutableStateOf(false) }
+    var index by rememberSaveable { mutableIntStateOf(0) }
+    val result by produceState<Result<Replay>?>(null,folder) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { Replay(readScan(folder)).apply { seek(source.frames.size) } }
+        }
+    }
+    BackHandler { if (viewer) viewer = false else back() }
+    val replay = result?.getOrNull()
+    val simulated = (replay?.source as? ScanDirectory)?.manifest?.depthSource == SimulatedDepth.SOURCE
+    if (viewer && replay != null) {
+        Studio(replay,if (simulated) "Simulated" else "Scan",export = { ply(replay) })
+        return
+    }
+    MaterialTheme(colorScheme = labColors) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(onClick = back, enabled = !trainer.running) { Text("Library") }
+                if (replay == null) {
+                    Text(if (result == null) "Loading scan…" else "Could not read this scan")
+                } else {
+                    Text(scanTitle(folder.name), style = MaterialTheme.typography.titleLarge)
+                    if (simulated) Text("Simulated depth",color = labColors.primary)
+                    val frames = replay.source.frames
+                    Text("${frames.size} frames · ${replay.points.size} points")
+                    val image = remember(index) {
+                        BitmapFactory.decodeFile(folder.resolve(frames[index].rgb).path).asImageBitmap()
+                    }
+                    Image(image,"Camera frame",Modifier.fillMaxWidth().height(220.dp))
+                    if (frames.size > 1) Slider(index.toFloat(),{ index = it.toInt() },
+                        valueRange = 0f..frames.lastIndex.toFloat(),steps = frames.size-2)
+                    if (replay.points.isNotEmpty()) {
+                        ReconstructionControls(folder,trainer,open,export)
+                        Button(onClick = { viewer = true },modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) { Text("View point cloud") }
+                    } else Text("RGB and poses only · No usable depth")
+                    OutlinedButton(onClick = zip,modifier = Modifier.fillMaxWidth()) { Text("Export dataset ZIP") }
+                    Text("Includes images, calibration, poses and available depth.",style = MaterialTheme.typography.bodySmall,color = labColors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,174 @@
+package splatlab.android
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.*
+import java.io.File
+import java.time.*
+import java.time.format.DateTimeFormatter
+import kotlin.math.*
+
+private val mint = Color(0xff62e4cb)
+private val ink = Color(0xff0d151c)
+private val panel = Color(0xff15232e)
+private val muted = Color(0xffa5b8c5)
+internal val labColors = darkColorScheme(
+    primary = mint, onPrimary = ink, secondary = mint, primaryContainer = Color(0xff164842),
+    onPrimaryContainer = mint, secondaryContainer = Color(0xff28404b), onSecondaryContainer = Color.White,
+    background = ink, surface = ink, surfaceVariant = Color(0xff1a2a35), onSurfaceVariant = muted,
+    onSurface = Color(0xffedf5fa), outline = Color(0xff526975), outlineVariant = Color(0xff293a45)
+)
+
+@Composable
+private fun Orbit() {
+    Canvas(Modifier.size(106.dp)) {
+        scale(size.width/106, pivot = Offset.Zero) {
+            rotate(-18f,Offset(53f,53f)) {
+                drawCircle(Brush.radialGradient(listOf(mint.copy(.18f),Color.Transparent),Offset(53f,53f),53f),53f,Offset(53f,53f))
+                for (i in 0..960) {
+                    val y = i/480f - 1
+                    val radius = sqrt(1-y*y)
+                    val x = radius*cos(i*2.399963f)
+                    val z = radius*sin(i*2.399963f)
+                    if (z > 0) drawCircle(mint.copy(.38f+.62f*z),.65f+.6f*z,Offset(53+34*x,53+34*y))
+                }
+                drawArc(Color(0xfffcb85b),-22f,224f,false,Offset(2f,37f),androidx.compose.ui.geometry.Size(102f,32f),style=Stroke(1.3f))
+                drawCircle(Color(0xfffa705b),3.7f,Offset(91f,63.6f))
+            }
+        }
+    }
+}
+
+internal fun scanTitle(id: String): String {
+    if (id == "sim-orbit") return "Orbit demo"
+    val time = id.removePrefix("sim-").toLongOrNull() ?: return "Scan $id"
+    return Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, yyyy · HH:mm"))
+}
+
+@Composable
+internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, settings: () -> Unit,
+                     capture: (String) -> Unit, replay: () -> Unit, demo: () -> Unit,
+                     openFile: () -> Unit, select: (String) -> Unit) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_splatlab),null,Modifier.size(38.dp))
+            Text("SplatLab",Modifier.weight(1f).padding(start=6.dp),fontSize=25.sp,fontWeight=FontWeight.Bold)
+            BadgedBox(badge = { if (update) Badge(containerColor=mint) }) {
+                IconButton(settings) {
+                    Icon(painterResource(R.drawable.tune),"Settings")
+                }
+            }
+        }
+        Surface(shape=RoundedCornerShape(24.dp),color=panel,contentColor=labColors.onSurface) {
+            Column(Modifier.background(Brush.horizontalGradient(listOf(panel,Color(0xff163437)))).padding(18.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("New scan",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                        Text("Orbit an object or explore freely.",Modifier.padding(top=6.dp),color=muted,style=MaterialTheme.typography.bodyMedium)
+                    }
+                    Orbit()
+                }
+                Row(Modifier.padding(top=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Button({ capture("Object") },Modifier.weight(1f).heightIn(min=48.dp)) { Text("Object") }
+                    FilledTonalButton({ capture("Free") },Modifier.weight(1f).heightIn(min=48.dp)) { Text("Free") }
+                }
+            }
+        }
+        Text("Tools",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=6.dp))
+        Surface(shape=RoundedCornerShape(18.dp),color=panel,contentColor=labColors.onSurface) {
+            Column {
+                Tool("Open splat PLY",R.drawable.open_file,openFile)
+                HorizontalDivider(Modifier.padding(start=54.dp))
+                Tool("Open replay",R.drawable.play,replay)
+                if (NativeTrainer.available) {
+                    HorizontalDivider(Modifier.padding(start=54.dp))
+                    Tool(if (preparing) "Preparing scan…" else "Open reconstruction demo",R.drawable.cube,demo,!preparing)
+                }
+            }
+        }
+        Text("Saved scans",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=8.dp))
+        if (scans.isEmpty()) Text("Your first scan will appear here.",color=muted,style=MaterialTheme.typography.bodyMedium)
+        for (scan in scans) key(scan.name) {
+            val preview by produceState<Pair<ImageBitmap?,Int>?>(null,scan) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val frames = readScan(scan).frames
+                        val path = scan.resolve(frames.first().rgb).path
+                        val options = BitmapFactory.Options().apply {
+                            inSampleSize = (frames.first().imageSize.maxOrNull()!! / 192).coerceAtLeast(1)
+                        }
+                        BitmapFactory.decodeFile(path,options)?.asImageBitmap() to frames.size
+                    }.getOrNull()
+                }
+            }
+            Surface({ select(scan.name) },shape=RoundedCornerShape(16.dp),color=panel,contentColor=labColors.onSurface) {
+                Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(ink)) {
+                        preview?.first?.let { Image(it,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop) }
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
+                        Text(scanTitle(scan.name),fontWeight=FontWeight.Medium,style=MaterialTheme.typography.bodyMedium)
+                        val type = if (scan.name.startsWith("sim-")) "Simulated" else "Camera"
+                        Text(type + (preview?.let { " · ${it.second} frames" } ?: ""),color=muted,style=MaterialTheme.typography.bodySmall)
+                    }
+                    Text("›",color=muted,fontSize=22.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tool(label: String, icon: Int, click: () -> Unit, enabled: Boolean = true) {
+    Row(Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=click).padding(horizontal=16.dp).heightIn(min=54.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        Icon(painterResource(icon),null,tint=mint,modifier=Modifier.size(21.dp))
+        Text(label,Modifier.weight(1f).padding(horizontal=16.dp),fontSize=15.sp)
+        Text("›",color=muted,fontSize=22.sp)
+    }
+}
+
+@Composable
+internal fun SettingsScreen(updates: Updates, back: () -> Unit, install: () -> Unit, devices: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        TextButton(back) { Text("‹  Library") }
+        Text("Settings",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
+        Surface(shape=RoundedCornerShape(20.dp),color=panel,contentColor=labColors.onSurface) {
+            Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text("App updates",style=MaterialTheme.typography.titleLarge)
+                Text("SplatLab ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}" +
+                    if (BuildConfig.DEBUG) " · Dev" else "",color=muted)
+                Text(updates.status,style=MaterialTheme.typography.bodyMedium)
+                if (updates.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (updates.release != null && !BuildConfig.DEBUG) {
+                    Button(if (updates.ready) install else updates::download,Modifier.fillMaxWidth(),enabled=!updates.busy) {
+                        Text(if (updates.ready) "Install update" else "Download update")
+                    }
+                }
+                OutlinedButton(updates::checkLatest,Modifier.fillMaxWidth(),enabled=!updates.busy) { Text("Check for updates") }
+                HorizontalDivider()
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text("Check daily on launch",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                    Switch(updates.daily,updates::toggleDaily)
+                }
+            }
+        }
+        Text("Device checks",style=MaterialTheme.typography.titleMedium)
+        CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) { devices() }
+    }
+}

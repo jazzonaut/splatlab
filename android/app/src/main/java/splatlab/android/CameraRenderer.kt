@@ -1,0 +1,197 @@
+package splatlab.android
+
+import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
+import android.opengl.GLES20.*
+import android.opengl.GLSurfaceView
+import com.google.ar.core.*
+import splatlab.Recording
+import splatlab.SimulatedDepth
+import splatlab.Pose as ScanPose
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+
+class CameraRenderer(
+    val session: Session, val depth: Boolean, val recording: Recording,
+    private val rotation: () -> Int, private val status: (String) -> Unit
+) : GLSurfaceView.Renderer {
+    @Volatile var running = false
+    @Volatile var overlay = 0
+    private val scene by lazy { SimulatedDepth.Raster(160,120) }
+    private var rendered: Raw? = null
+    private var uploaded: Raw? = null
+    private var uploadedMode = -1
+    private var anchor: Anchor? = null
+    private var lost = false
+    private var failed = false
+    private var lastCheck = 0L
+    private var width = 1
+    private var height = 1
+    private var orientation = -1
+    private var program = 0
+    private var diagnostic = ByteBuffer.allocateDirect(4)
+    private val textures = IntArray(2)
+    private val corners = floatArrayOf(-1f,-1f, 1f,-1f, -1f,1f, 1f,1f)
+    private val uv = FloatArray(8)
+    private val coords = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer()
+
+    private fun shader(type: Int, code: String): Int {
+        val id = glCreateShader(type)
+        glShaderSource(id,code)
+        glCompileShader(id)
+        val result = IntArray(1)
+        glGetShaderiv(id,GL_COMPILE_STATUS,result,0)
+        check(result[0] != 0) { glGetShaderInfoLog(id) }
+        return id
+    }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        uploaded = null
+        program = glCreateProgram()
+        glAttachShader(program,shader(GL_VERTEX_SHADER,"""
+            attribute vec2 position;
+            attribute vec2 tex;
+            varying vec2 uv;
+            void main(){ uv=tex; gl_Position=vec4(position,0.,1.); }
+        """))
+        glAttachShader(program,shader(GL_FRAGMENT_SHADER,"""#extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES rgb;
+            uniform sampler2D diagnostic;
+            uniform int mode;
+            varying vec2 uv;
+            void main(){
+                vec3 base=texture2D(rgb,uv).rgb;
+                vec4 d=texture2D(diagnostic,uv);
+                float t=mode==1 ? d.r : d.g;
+                vec3 tint=vec3(t,1.-abs(2.*t-1.),1.-t);
+                if (mode==3) base=mix(base,d.rgb,d.a);
+                else if (mode!=0 && d.a>0.5) base=mix(base,tint,0.72);
+                gl_FragColor=vec4(base,1.);
+            }
+        """))
+        glLinkProgram(program)
+        glUseProgram(program)
+        glGenTextures(2,textures,0)
+        for ((i,type) in listOf(GL_TEXTURE_EXTERNAL_OES,GL_TEXTURE_2D).withIndex()) {
+            glActiveTexture(GL_TEXTURE0+i)
+            glBindTexture(type,textures[i])
+            glTexParameteri(type,GL_TEXTURE_MIN_FILTER,GL_NEAREST)
+            glTexParameteri(type,GL_TEXTURE_MAG_FILTER,GL_NEAREST)
+            glTexParameteri(type,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE)
+            glTexParameteri(type,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE)
+        }
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,ByteBuffer.allocateDirect(4))
+        glUniform1i(glGetUniformLocation(program,"rgb"),0)
+        glUniform1i(glGetUniformLocation(program,"diagnostic"),1)
+        session.setCameraTextureName(textures[0])
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+        width=w
+        height=h
+        orientation = -1
+        glViewport(0,0,w,h)
+    }
+
+    private fun draw(frame: Frame, raw: Raw?) {
+        frame.transformCoordinates2d(Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+            corners,Coordinates2d.TEXTURE_NORMALIZED,uv)
+        glUseProgram(program)
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES,textures[0])
+        glActiveTexture(GL_TEXTURE1)
+        glBindTexture(GL_TEXTURE_2D,textures[1])
+        val mode = if (raw == null) 0 else if (raw.simulatedColors != null && overlay == 0) 3 else overlay
+        if (raw != null && mode != 0 && (uploaded !== raw || uploadedMode != mode)) {
+            uploaded = raw
+            uploadedMode = mode
+            if (diagnostic.capacity() < raw.mm.size*4) diagnostic = ByteBuffer.allocateDirect(raw.mm.size*4)
+            val pixels = diagnostic
+            pixels.clear()
+            for (i in raw.mm.indices) {
+                if (mode == 3) {
+                    val rgb = raw.simulatedColors!![i]
+                    pixels.put((rgb shr 16).toByte()).put((rgb shr 8).toByte()).put(rgb.toByte())
+                } else {
+                    pixels.put((raw.mm[i]/16).coerceAtMost(255).toByte())
+                    pixels.put(raw.quality[i]).put(0)
+                }
+                pixels.put(if (raw.mm[i] == 0) 0 else -1)
+            }
+            pixels.flip()
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,raw.width,raw.height,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels)
+        }
+        glUniform1i(glGetUniformLocation(program,"mode"),mode)
+        coords.clear()
+        coords.put(corners).put(uv)
+        for ((i,name) in listOf("position","tex").withIndex()) {
+            val loc = glGetAttribLocation(program,name)
+            coords.position(8*i)
+            glVertexAttribPointer(loc,2,GL_FLOAT,false,0,coords)
+            glEnableVertexAttribArray(loc)
+        }
+        glDrawArrays(GL_TRIANGLE_STRIP,0,4)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        if (failed) return
+        try {
+            val angle = rotation()
+            if (angle != orientation) {
+                session.setDisplayGeometry(angle,width,height)
+                orientation = angle
+            }
+            val frame = session.update()
+            if (frame.timestamp == 0L) return
+            val tick = frame.timestamp-lastCheck >= 150_000_000L
+            val raw = if (depth && overlay != 0) rawDepth(frame) else null
+            if (!tick) {
+                draw(frame,rendered ?: raw)
+                return
+            }
+            lastCheck = frame.timestamp
+            val camera = frame.camera
+            if (camera.trackingState != TrackingState.TRACKING ||
+                anchor?.trackingState?.let { it != TrackingState.TRACKING } == true) {
+                rendered = null
+                draw(frame,raw)
+                if (running && !lost) recording.gaps++
+                lost = true
+                val reason = camera.trackingFailureReason
+                val message = if (reason == TrackingFailureReason.NONE)
+                    "Waiting for tracking · Move slowly across a textured surface"
+                else "Tracking paused · $reason"
+                status("$message\n${recording.frames.size}/32 frames · ${recording.replay.points.size} points")
+                return
+            }
+            lost = false
+            if (recording.simulated || (running && !recording.full)) {
+                val origin = anchor ?: session.createAnchor(camera.pose).also { anchor = it }
+                val relative = origin.pose.inverse().compose(camera.pose)
+                val pose = ScanPose(relative.rotationQuaternion.map { it.toDouble() },
+                    relative.translation.map { it.toDouble() })
+                if (recording.simulated) {
+                    SimulatedDepth.render(textureLens(camera,scene.width,scene.height),pose,scene)
+                    rendered = Raw(scene.width,scene.height,frame.timestamp,scene.mm,scene.confidence,scene.colors)
+                }
+                if (running && recording.accepts(frame.timestamp,pose)) {
+                    val sampleDepth = rendered ?: raw ?: if (depth) rawDepth(frame) else null
+                    captureSample(frame,pose,recording.frames.size+1,sampleDepth)?.let(recording::append)
+                }
+            }
+            draw(frame,rendered ?: raw)
+            val hint = when {
+                recording.full -> "Frame limit reached · Save scan"
+                !running -> "Tracking ready"
+                recording.mode == "Object" -> "Keep the object centered and circle slowly"
+                else -> "Move slowly with overlapping views"
+            }
+            status("$hint\n${recording.frames.size}/32 frames · ${recording.replay.points.size} points")
+        } catch (e: Exception) {
+            failed = true
+            status("Camera stopped: ${e.javaClass.simpleName}. Save any captured frames.")
+        }
+    }
+}

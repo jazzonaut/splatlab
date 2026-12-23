@@ -1,0 +1,175 @@
+diff --git a/apps/brush-app/src/ui/stats.rs b/apps/brush-app/src/ui/stats.rs
+index 44313f2..339a9e5 100644
+--- a/apps/brush-app/src/ui/stats.rs
++++ b/apps/brush-app/src/ui/stats.rs
+@@ -141,6 +141,9 @@ impl AppPane for StatsPanel {
+                 } => {
+                     self.last_eval = Some(format!("{avg_psnr:.2} PSNR, {avg_ssim:.3} SSIM"));
+                 }
++                TrainMessage::SelectedCheckpoint { iter, psnr, ssim } => {
++                    self.last_eval = Some(format!("Best {iter}: {psnr:.2} PSNR, {ssim:.3} SSIM"));
++                }
+                 TrainMessage::DoneTraining => {
+                     self.training_complete = true;
+                 }
+diff --git a/apps/brush-app/src/ui/training_panel.rs b/apps/brush-app/src/ui/training_panel.rs
+index 342c7bf..6a9377f 100644
+--- a/apps/brush-app/src/ui/training_panel.rs
++++ b/apps/brush-app/src/ui/training_panel.rs
+@@ -20,6 +20,7 @@ pub struct TrainingPanel {
+     manual_export_iters: Vec<u32>,
+     export_channel: (UnboundedSender<Error>, UnboundedReceiver<Error>),
+     training_done: bool,
++    selected_step: Option<u32>,
+     lod_progress: Option<(u32, u32)>,
+     // Owns the export worker thread. One Actor for the whole panel
+     // lifetime; export clicks just queue more work on it.
+@@ -37,6 +38,7 @@ impl Default for TrainingPanel {
+             manual_export_iters: Vec::new(),
+             export_channel: tokio::sync::mpsc::unbounded_channel(),
+             training_done: false,
++            selected_step: None,
+             lod_progress: None,
+             export_actor: Actor::new("training-panel-export"),
+         }
+@@ -52,6 +54,7 @@ impl TrainingPanel {
+         self.train_config = None;
+         self.manual_export_iters.clear();
+         self.training_done = false;
++        self.selected_step = None;
+         self.lod_progress = None;
+     }
+ 
+@@ -82,6 +85,7 @@ impl TrainingPanel {
+                 }
+                 self.last_train_step = Some((*total_elapsed, *iter));
+             }
++            TrainMessage::SelectedCheckpoint { iter, .. } => self.selected_step = Some(*iter),
+             TrainMessage::DoneTraining => {
+                 self.training_done = true;
+                 self.lod_progress = None;
+@@ -406,7 +410,7 @@ impl AppPane for TrainingPanel {
+         let text_color = egui::Color32::WHITE;
+ 
+         let bar_text = if is_complete {
+-            "Complete!".to_owned()
++            self.selected_step.map_or_else(|| "Complete!".to_owned(), |step| format!("Best: {step}"))
+         } else if let Some((lod, total_lods)) = self.lod_progress {
+             format!("{iter}/{total} (LOD {lod}/{total_lods})")
+         } else {
+diff --git a/apps/brush-cli/src/lib.rs b/apps/brush-cli/src/lib.rs
+index 159c342..840be07 100644
+--- a/apps/brush-cli/src/lib.rs
++++ b/apps/brush-cli/src/lib.rs
+@@ -288,7 +288,7 @@ pub async fn run_cli_ui(
+                         "Eval iter {iter}: PSNR {avg_psnr}, ssim {avg_ssim}"
+                     ));
+                 }
+-                TrainMessage::DoneTraining => {}
++                TrainMessage::SelectedCheckpoint { .. } | TrainMessage::DoneTraining => {}
+             },
+             ProcessMessage::DoneLoading => {
+                 log::info!("Completed loading.");
+diff --git a/crates/brush-process/src/message.rs b/crates/brush-process/src/message.rs
+index 91d9d1b..06cea8d 100644
+--- a/crates/brush-process/src/message.rs
++++ b/crates/brush-process/src/message.rs
+@@ -35,6 +35,7 @@ pub enum TrainMessage {
+         avg_psnr: f32,
+         avg_ssim: f32,
+     },
++    SelectedCheckpoint { iter: u32, psnr: f32, ssim: f32 },
+     DoneTraining,
+ }
+ 
+diff --git a/crates/brush-process/src/train_stream.rs b/crates/brush-process/src/train_stream.rs
+index 9475c33..59d47ea 100644
+--- a/crates/brush-process/src/train_stream.rs
++++ b/crates/brush-process/src/train_stream.rs
+@@ -216,6 +216,9 @@ pub(crate) async fn train_stream(
+ 
+     let process_config = &train_stream_config.process_config;
+ 
++    // Keep only the highest scoring snapshot alive. A strict improvement
++    // preserves the earlier step on a tie. LOD exports stay independent.
++    let mut best: Option<(u32, f32, f32, Splats)> = None;
+     log::info!("Start training loop.");
+     for iter in process_config.start_iter..train_stream_config.train_config.total_iters() {
+         let target_lod = if lod_levels == 0 || iter < training_steps {
+@@ -379,8 +382,21 @@ pub(crate) async fn train_stream(
+             .await
+             .with_context(|| format!("Failed evaluation at iteration {iter}"));
+ 
+-            if let Err(error) = eval {
+-                emitter.emit(ProcessMessage::Warning { error }).await;
++            match eval {
++                Ok(Some((psnr, ssim))) if cfg!(target_os = "android") && lod_levels == 0
++                    && psnr.is_finite() && ssim.is_finite()
++                    && best.as_ref().is_none_or(|b| psnr > b.1) => {
++                    let name = format!("checkpoint_{iter}.ply");
++                    #[cfg(target_os = "android")]
++                    export_checkpoint(
++                        splats.clone(), &export_path, &name, iter, training_steps,
++                        up_axis, train_stream_config.load_config.units_per_meter,
++                    ).await.with_context(|| format!("Saving checkpoint {iter}"))?;
++                    log::info!("SL11 candidate={iter} psnr={psnr} ssim={ssim}");
++                    best = Some((iter, psnr, ssim, splats.clone()));
++                }
++                Err(error) => emitter.emit(ProcessMessage::Warning { error }).await,
++                _ => {}
+             }
+         }
+ 
+@@ -509,6 +525,31 @@ pub(crate) async fn train_stream(
+         brush_async::yield_now().await;
+     }
+ 
++    #[cfg(target_os = "android")]
++    if let Some((iter, psnr, ssim, selected)) = best {
++        let checkpoint = format!("checkpoint_{iter}.ply");
++        let temp = export_path.join("best.ply.tmp");
++        tokio::fs::copy(export_path.join(&checkpoint), &temp).await?;
++        tokio::fs::rename(temp, export_path.join("best.ply")).await?;
++        let count = selected.num_splats();
++        let summary = serde_json::json!({
++            "step": iter, "totalSteps": training_steps, "psnr": psnr, "ssim": ssim,
++            "splats": count, "checkpoint": checkpoint, "metric": "mean validation PSNR"
++        });
++        let temp = export_path.join("selection.json.tmp");
++        tokio::fs::write(&temp, serde_json::to_vec_pretty(&summary)?).await?;
++        tokio::fs::rename(temp, export_path.join("selection.json")).await?;
++        slot.set(0, selected);
++        emitter.emit(ProcessMessage::SplatsUpdated {
++            up_axis: None, frame: 0, total_frames: 1, num_splats: count,
++            sh_degree, scene_scale: trainer.bounds().median_size(),
++        }).await;
++        emitter.emit(ProcessMessage::TrainMessage(TrainMessage::SelectedCheckpoint {
++            iter, psnr, ssim,
++        })).await;
++        log::info!("SL11 selected={iter} psnr={psnr} ssim={ssim} splats={count}");
++    }
++
+     emitter
+         .emit(ProcessMessage::TrainMessage(TrainMessage::DoneTraining))
+         .await;
+@@ -565,9 +606,9 @@ async fn run_eval(
+     eval_scene: &Scene,
+     save_path: Option<PathBuf>,
+     rerun_max_img_size: u32,
+-) -> Result<(), anyhow::Error> {
++) -> Result<Option<(f32, f32)>, anyhow::Error> {
+     if eval_scene.views.is_empty() {
+-        return Ok(());
++        return Ok(None);
+     }
+ 
+     let mut psnr = 0.0;
+@@ -625,7 +666,7 @@ async fn run_eval(
+         }))
+         .await;
+ 
+-    Ok(())
++    Ok(Some((psnr, ssim)))
+ }
+ 
+ // TODO: Want to support this on WASM somehow. Maybe have user pick a file once,

@@ -1,0 +1,300 @@
+diff --git a/apps/brush-app/app/build.gradle b/apps/brush-app/app/build.gradle
+index f05ed50..d51f657 100644
+--- a/apps/brush-app/app/build.gradle
++++ b/apps/brush-app/app/build.gradle
+@@ -47,9 +47,8 @@ dependencies {
+     // To use the Android Performance Tuner
+     //implementation "androidx.games:games-performance-tuner:1.5.0"
+ 
+-    // NB: This has to be EXACTLY the version specified in
+-    // https://github.com/rust-mobile/android-activity/blob/0d299300f4120821ae1fcaaf0276129c512c2c96/android-activity/game-activity-csrc/game-activity/GameActivity.h#L24
+-    implementation "androidx.games:games-activity:2.0.2"
++    // Match the native GameActivity bundled by android-activity 0.6.1.
++    implementation "androidx.games:games-activity:4.4.0"
+ 
+     // To use the Games Controller Library
+     //implementation "androidx.games:games-controller:1.1.0"
+diff --git a/apps/brush-app/src/android.rs b/apps/brush-app/src/android.rs
+index 5b3b4bc..49947aa 100644
+--- a/apps/brush-app/src/android.rs
++++ b/apps/brush-app/src/android.rs
+@@ -5,8 +5,10 @@ use crate::ui::app::App;
+ 
+ #[allow(non_snake_case)]
+ #[unsafe(no_mangle)]
+-pub extern "system" fn JNI_OnLoad(vm: jni::JavaVM, _: *mut c_void) -> jni::sys::jint {
+-    let vm_ref = Arc::new(vm);
++/// # Safety
++/// Android supplies the current VM pointer when loading this shared library.
++pub unsafe extern "system" fn JNI_OnLoad(vm: *mut jni::sys::JavaVM, _: *mut c_void) -> jni::sys::jint {
++    let vm_ref = Arc::new(unsafe { jni::JavaVM::from_raw(vm) });
+     rrfd::android::jni_initialize(vm_ref);
+     jni::sys::JNI_VERSION_1_6
+ }
+@@ -21,7 +23,26 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
+             android_logger::init_once(
+                 android_logger::Config::default().with_max_level(log::LevelFilter::Info),
+             );
+-            brush_process::burn_init_setup().await;
++            std::panic::set_hook(Box::new(|info| log::error!("SL11 panic {info}")));
++            log::info!("SL11 initializing Burn");
++            // Use one device for training and display. The default UI request
++            // assumes a 64 KiB uniform binding, while SwiftShader exposes 16 KiB.
++            use burn_wgpu::{graphics::AutoGraphicsApi, WgpuDevice};
++            let setup = burn_wgpu::init_setup_async::<AutoGraphicsApi>(
++                &WgpuDevice::default(),
++                burn_wgpu::RuntimeOptions {
++                    tasks_max: 64,
++                    memory_config: burn_wgpu::MemoryConfiguration::ExclusivePages,
++                },
++            ).await;
++            let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
++            wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetupExisting {
++                instance: setup.instance,
++                adapter: setup.adapter,
++                device: setup.device,
++                queue: setup.queue,
++            }.into();
++            log::info!("SL11 Burn ready");
+ 
+             eframe::run_native(
+                 "Brush",
+@@ -29,6 +50,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
+                     // Build app display.
+                     viewport: egui::ViewportBuilder::default(),
+                     android_app: Some(app),
++                    wgpu_options,
+                     ..Default::default()
+                 },
+                 Box::new(|cc| Ok(Box::new(App::new(cc, None)))),
+diff --git a/apps/brush-app/src/ui/ui_process.rs b/apps/brush-app/src/ui/ui_process.rs
+index e09eb08..a45de33 100644
+--- a/apps/brush-app/src/ui/ui_process.rs
++++ b/apps/brush-app/src/ui/ui_process.rs
+@@ -224,6 +224,24 @@ impl UiProcess {
+             .actor
+             .run(move || async move {
+                 while let Some(msg) = process.stream.next().await {
++                    #[cfg(target_os = "android")]
++                    {
++                        use brush_process::message::TrainMessage::*;
++                        use ProcessMessage::*;
++                        match &msg {
++                            Ok(TrainMessage(TrainConfig { config })) => log::info!(
++                                "SL11 steps={} cap={}", config.train_config.total_train_iters,
++                                config.train_config.max_splats),
++                            Ok(DoneLoading) => log::info!("SL11 loaded"),
++                            Ok(TrainMessage(TrainStep { iter, total_elapsed, .. })) =>
++                                log::info!("SL11 step={iter} elapsed={total_elapsed:?}"),
++                            Ok(TrainMessage(EvalResult { iter, avg_psnr, avg_ssim })) =>
++                                log::info!("SL11 eval={iter} psnr={avg_psnr} ssim={avg_ssim}"),
++                            Ok(TrainMessage(DoneTraining)) => log::info!("SL11 training complete"),
++                            Ok(Warning { error }) | Err(error) => log::error!("SL11 {error:#}"),
++                            _ => (),
++                        }
++                    }
+                     // Stop the process if no one is listening anymore.
+                     if sender.send(msg).is_err() {
+                         break;
+diff --git a/crates/brush-scan/src/kernels.rs b/crates/brush-scan/src/kernels.rs
+index b300ead..55fff89 100644
+--- a/crates/brush-scan/src/kernels.rs
++++ b/crates/brush-scan/src/kernels.rs
+@@ -12,62 +12,26 @@ pub const ELEMENTS_PER_THREAD: u32 = 4;
+ pub const BLOCK_SIZE: u32 = WG * ELEMENTS_PER_THREAD;
+ pub const BLOCK_SIZE_USIZE: usize = BLOCK_SIZE as usize;
+ 
+-/// Upper bound on the number of planes (subgroups) inside a cube. Plane size
+-/// varies by hardware: 8/16 on some Intel, 32 on Apple/most Intel/NVIDIA, 64
+-/// on AMD wave64. With 256 threads the worst case is 32 planes of 8, so the
+-/// per-plane partials below are padded to 32. Cubes wider than 256 threads
+-/// need this raised.
+-pub const MAX_PLANES: usize = 32;
+-
+-/// Exclusive prefix sum of `value` over the whole cube. Returns the exclusive
+-/// prefix for this thread and the cube total (uniform across the cube).
+-///
+-/// Plane-scan first, then one plane scans the per-plane totals, with a serial
+-/// fallback when there are more planes than one plane has lanes. Uses shared
+-/// memory internally, so a caller running this in a loop must `sync_cube()`
+-/// between calls to keep one call's reads ahead of the next call's writes.
++/// Emulator path for adapters without WGSL subgroups. One lane computes
++/// exclusive prefixes in shared memory. Every lane participates in both
++/// barriers, including padding lanes. Callers synchronize between scans.
+ #[cube]
+ pub fn cube_exclusive_sum(value: u32) -> (u32, u32) {
+-    let mut partials = Shared::new_slice(MAX_PLANES);
+-    let mut total_shared = Shared::new_slice(1usize);
+-
+-    let plane_id = UNIT_POS / PLANE_DIM;
+-    let num_planes = CUBE_DIM / PLANE_DIM;
+-
+-    let plane_inclusive = plane_inclusive_sum(value);
+-    if UNIT_POS_PLANE == PLANE_DIM - 1u32 {
+-        partials[plane_id as usize] = plane_inclusive;
+-    }
++    let mut partials = Shared::new_slice(WG as usize);
++    let mut total = Shared::new_slice(1usize);
++    partials[UNIT_POS as usize] = value;
+     sync_cube();
+-
+-    if num_planes <= PLANE_DIM {
+-        let v = select(
+-            UNIT_POS_PLANE < num_planes,
+-            partials[UNIT_POS_PLANE as usize],
+-            0u32,
+-        );
+-        let scanned = plane_exclusive_sum(v);
+-        if plane_id == 0u32 {
+-            if UNIT_POS_PLANE < num_planes {
+-                partials[UNIT_POS_PLANE as usize] = scanned;
+-            }
+-            if UNIT_POS_PLANE == num_planes - 1u32 {
+-                total_shared[0_usize] = scanned + v;
+-            }
+-        }
+-    } else if UNIT_POS == 0u32 {
++    if UNIT_POS == 0u32 {
+         let mut acc = 0u32;
+-        for i in 0u32..num_planes {
+-            let v = partials[i as usize];
++        for i in 0u32..CUBE_DIM {
++            let item = partials[i as usize];
+             partials[i as usize] = acc;
+-            acc += v;
++            acc += item;
+         }
+-        total_shared[0_usize] = acc;
++        total[0usize] = acc;
+     }
+     sync_cube();
+-
+-    let exclusive = partials[plane_id as usize] + plane_inclusive - value;
+-    (exclusive, total_shared[0_usize])
++    (partials[UNIT_POS as usize], total[0usize])
+ }
+ 
+ /// Sum of `value` over the whole cube, returned to every thread.
+diff --git a/crates/brush-sort/src/kernels.rs b/crates/brush-sort/src/kernels.rs
+index ad43a9e..c1d38aa 100644
+--- a/crates/brush-sort/src/kernels.rs
++++ b/crates/brush-sort/src/kernels.rs
+@@ -197,7 +197,7 @@ pub fn sort_scatter_kernel(
+         terminate!();
+     }
+ 
+-    let subgroup_id = UNIT_POS / PLANE_DIM;
++
+ 
+     let mut lds_keys = Shared::new_slice(WG_USIZE);
+     let mut lds_values = Shared::new_slice(WG_USIZE);
+@@ -250,17 +250,8 @@ pub fn sort_scatter_kernel(
+         Atomic::fetch_add(&local_histogram[key_index as usize], 1u32);
+         sync_cube();
+ 
+-        if PLANE_DIM >= BIN_COUNT {
+-            let v = select(
+-                UNIT_POS_PLANE < BIN_COUNT,
+-                Atomic::load(&local_histogram[UNIT_POS_PLANE as usize]),
+-                0u32,
+-            );
+-            let inclusive = plane_inclusive_sum(v);
+-            if subgroup_id == 0u32 && UNIT_POS_PLANE < BIN_COUNT {
+-                lds_scratch[UNIT_POS_PLANE as usize] = inclusive;
+-            }
+-        } else if UNIT_POS == 0u32 {
++        // Use the existing serial histogram scan on SwiftShader.
++        if UNIT_POS == 0u32 {
+             let mut acc = 0u32;
+             for b in 0u32..BIN_COUNT {
+                 acc += Atomic::load(&local_histogram[b as usize]);
+diff --git a/crates/rrfd/src/android.rs b/crates/rrfd/src/android.rs
+index 30494db..3a279f4 100644
+--- a/crates/rrfd/src/android.rs
++++ b/crates/rrfd/src/android.rs
+@@ -1,6 +1,6 @@
+-use jni::JNIEnv;
+-use jni::objects::{GlobalRef, JClass, JStaticMethodID};
+-use jni::signature::Primitive;
++use jni::{EnvUnowned, jni_sig, jni_str};
++use jni::objects::JClass;
++use jni::refs::Global;
+ use jni::sys::jint;
+ use lazy_static::lazy_static;
+ use std::os::fd::FromRawFd;
+@@ -12,23 +12,16 @@ use tokio::sync::mpsc::Sender;
+ lazy_static! {
+     static ref VM: RwLock<Option<Arc<jni::JavaVM>>> = RwLock::new(None);
+     static ref CHANNEL: RwLock<Option<Sender<Option<File>>>> = RwLock::new(None);
+-    static ref START_FILE_PICKER: RwLock<Option<JStaticMethodID>> = RwLock::new(None);
+-    static ref FILE_PICKER_CLASS: RwLock<Option<GlobalRef>> = RwLock::new(None);
++    static ref FILE_PICKER_CLASS: RwLock<Option<Global<JClass<'static>>>> = RwLock::new(None);
+ }
+ 
+ #[allow(unused)]
+ pub fn jni_initialize(vm: Arc<jni::JavaVM>) {
+-    let mut env = vm.get_env().expect("Cannot get reference to the JNIEnv");
+-    let class = env.find_class("com/splats/app/FilePicker").unwrap();
+-    let method = env
+-        .get_static_method_id(&class, "startFilePicker", "()V")
+-        .unwrap();
+-    *FILE_PICKER_CLASS
+-        .write()
+-        .expect("Failed to write JNI data.") = Some(env.new_global_ref(class).unwrap());
+-    *START_FILE_PICKER
+-        .write()
+-        .expect("Failed to write JNI data.") = Some(method);
++    let picker = vm.attach_current_thread(|env| {
++        let class = env.find_class(jni_str!("com/splats/app/FilePicker"))?;
++        env.new_global_ref(class)
++    }).expect("Cannot cache FilePicker class");
++    *FILE_PICKER_CLASS.write().unwrap() = Some(picker);
+     *VM.write().unwrap() = Some(vm);
+ }
+ 
+@@ -54,30 +47,12 @@ pub(crate) async fn pick_file() -> std::io::Result<File> {
+             .unwrap()
+             .clone()
+             .expect("Failed to initialize Java VM");
+-        let mut env = java_vm.attach_current_thread().map_err(|e| {
+-            std::io::Error::new(std::io::ErrorKind::Other, format!("JNI error: {:?}", e))
+-        })?;
+-
+-        let class = FILE_PICKER_CLASS
+-            .read()
+-            .expect("Failed to initialize FilePicker class");
+-        let method = START_FILE_PICKER
+-            .read()
+-            .expect("Failed to initialize FilePicker method");
+-
+-        // SAFETY: This is safe as long as we cached the method in the right way, and
+-        // this matches the Java side. Not much more we can do here.
+-        let _ = unsafe {
+-            env.call_static_method_unchecked(
+-                class.as_ref().expect("Failed to get class reference"),
+-                method.as_ref().expect("Failed to get method reference"),
+-                jni::signature::ReturnType::Primitive(Primitive::Void),
+-                &[],
+-            )
+-        }
+-        .map_err(|e| {
+-            std::io::Error::new(std::io::ErrorKind::Other, format!("JNI error: {:?}", e))
+-        })?;
++        java_vm.attach_current_thread(|env| -> jni::errors::Result<()> {
++            let class = FILE_PICKER_CLASS.read().unwrap();
++            let picker = class.as_ref().expect("FilePicker class not initialized");
++            env.call_static_method(&**picker, jni_str!("startFilePicker"), jni_sig!("()V"), &[])?;
++            Ok(())
++        }).map_err(std::io::Error::other)?;
+     }
+     let file = receiver.recv().await.ok_or_else(|| {
+         std::io::Error::new(
+@@ -98,7 +73,7 @@ pub(crate) async fn pick_file() -> std::io::Result<File> {
+ 
+ #[unsafe(no_mangle)]
+ extern "system" fn Java_com_splats_app_FilePicker_onFilePickerResult<'local>(
+-    _env: JNIEnv<'local>,
++    _env: EnvUnowned<'local>,
+     _class: JClass<'local>,
+     fd: jint,
+ ) {

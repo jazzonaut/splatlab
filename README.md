@@ -1,0 +1,116 @@
+# SplatLab
+
+SplatLab is an offline Android scanner in development. Replay the same synthetic scene on Windows and Android. Desktop development requires no phone, Android SDK or camera.
+
+## Run the desktop app
+
+From PowerShell in the project root, run `.\desktop.bat`. The launcher uses the workspace-local Microsoft OpenJDK 21.0.13.1 installation when present. On a fresh checkout, install JDK 21 and set `JAVA_HOME` or put Java on PATH. The Gradle wrapper downloads dependencies on the first build. The project uses Gradle 8.14.3, Kotlin 2.2.21 and Compose Multiplatform 1.9.3.
+
+The window opens on the completed F0 scan. Drag to orbit. Press **Play** to replay from the beginning, **Pause** to inspect a frame or **Rewind** to clear the cloud. Use **Step** or the slider to inspect individual frames. **Full speed** processes the remaining frames without waiting. **Export PLY** saves the visible scan in its original coordinates with a provenance file under `runs/<timestamp>/`.
+
+F0 shows a stepped block from two cameras. Narrow gaps in the base are intentional missing depth. Frame 5 repeats a depth sample and frame 6 has no depth. Neither should add points. The completed cloud spans 1.2 m along X.
+
+## Test and export without a window
+
+```powershell
+.\desktop.bat desktopTest
+$env:SPLATLAB_BATCH = '1'
+.\desktop.bat
+Remove-Item Env:SPLATLAB_BATCH
+```
+
+Tests cover projection, known geometry, duplicate and missing depth, rewind, deterministic binary export, malformed input and offscreen rendering. Inspect `build/preview.png` after a test run. With a configured JDK, the equivalent Gradle commands are `.\gradlew.bat desktopTest` and `.\gradlew.bat run`.
+
+## Replay another scan
+
+By default the launcher regenerates `build/fixtures/F0`. Keep your own data elsewhere. To load a compatible local directory, set `$env:SPLATLAB_SCAN = (Resolve-Path .\captures\example).Path` before launch. Clear it with `Remove-Item Env:SPLATLAB_SCAN` to return to F0.
+
+Use the generated files as a working example of the [scan contract](docs/04-data.md). This prototype accepts one tracking segment, rectified RGB and registered depth at identical resolution. Camera entries use the domain `rectified-registered`. The viewer assumes a small scene centered near the origin. Reading and processing run synchronously, so use small fixtures. GPU training is a future milestone.
+
+## Train a desktop baseline
+
+Run `.\desktop.bat train` in PowerShell with `SPLATLAB_SCAN` unset. This generates the 15-view F1 sphere orbit under `build/fixtures/F1`, fits Gaussian colors on the CPU and prints the output folder. No camera or emulator is required.
+
+To try a saved emulator scan, record 4–32 frames with **Simulate depth** enabled, keep the spheres in view and extract the dataset ZIP. Point the launcher at the folder containing `manifest.json`.
+
+```powershell
+$env:SPLATLAB_SCAN = (Resolve-Path .\captures\example).Path
+.\desktop.bat train
+Remove-Item Env:SPLATLAB_SCAN
+```
+
+Open `runs/train-<timestamp>/` and compare the **initial**, **trained** and **target** PNGs for each held-out view. The folder also contains the training seed cloud, `splats.ply` and `provenance.json` with the input hash, frame split, settings and scores. The trainer fits color only, with fixed positions, opacity and size. It accepts simulated sphere scans and masks out the room. See [training results](docs/06-validation.md#desktop-training-baseline) for limitations.
+
+## Reconstruct inside SplatLab
+
+The experimental Android debug build embeds a headless Brush trainer on the x86_64 Android 15 emulator. Use the [native build prerequisites](tools/brush/README.md#build-prerequisites), then run `.\android.bat trainer` from PowerShell 7. Close any standalone Brush emulator using the same AVD first. Once the native library exists, `.\android.bat emulator` also includes it. Release builds exclude this library.
+
+1. Choose **Open reconstruction demo** to generate a 15-frame simulated orbit locally, or select a saved depth scan in the library.
+2. Select **200 steps** for a preview or **2000 steps** for a longer run. Tap **Reconstruct** and keep SplatLab open. The app builds the dataset, trains and selects a checkpoint locally.
+3. Choose **View reconstruction** to orbit the result or **Export splat PLY** to save a copy. A cancelled rerun keeps the previous result.
+
+The [emulator validation](docs/06-validation.md#in-app-reconstruction) used simulated depth. Physical ARM64 training and background resume remain open. The API 30 camera emulator does not support this trainer. The demo needs no camera permission, ZIP transfer or separate Brush app.
+
+## Test Brush on the emulator
+
+The [standalone Brush trial](tools/brush/README.md) uses 114 synthetic 288 × 216 training images on three full 360° orbits at −30°, 0° and +30°, a 16,384-splat cap and 2,000 training steps by default. The default sphere scene starts with 6,214 points fused from the training views. The [desk scene](tools/brush/README.md#desk-scene) uses 5,459 points and adds wood grain, cast shadows, thin legs and overlapping books. Six separate cameras guide checkpoint selection. Generate its F1 ZIP with `.\desktop.bat train`. Use the Android 15 emulator with Vulkan enabled. After training, Brush displays the checkpoint with the highest mean validation PSNR and saves it as `best.ply`. The monitor also saves a scene-bounded copy as `foreground.ply` for viewing. The final step stays available as `export_2000.ply`. The [validation notes](docs/06-validation.md#brush-android-emulator-trial) cover the compatibility changes and measured results.
+
+## Run on Android
+
+For a phone, install the signed mobile APK once. Use **Settings → App updates → Check for updates** for subsequent [GitHub releases](docs/mobile-updates.md). The sliders icon opens Settings. Automatic daily checks are optional and off by default. Scanning and replay still work offline.
+
+From PowerShell in this workspace, run `.\android.bat emulator`. The launcher builds the debug APK, starts or reuses the SplatLab_API35 virtual device on port 5560, installs the app and opens it. Select **Open replay**. The first launch shows the finished cloud. Press **Play** to start over. Back returns to the home screen. **Export PLY** opens Android's document picker. Camera permission is requested for new scans and camera diagnostics.
+
+Android generates F0 in memory using the same Kotlin code that creates the Windows files. The app remembers the last frame locally. Desktop remains the entry point for custom scan directories.
+
+| Command | Purpose |
+|---|---|
+| `.\android.bat` | Build `android/app/build/outputs/apk/debug/app-debug.apk` |
+| `.\android.bat emulator` | Run on the local Android 15 emulator |
+| `.\android.bat camera` | Launch the tracked virtual room on the separate Android 11 emulator |
+| `.\android.bat motion` | Move the running camera through the room and return to the start |
+| `.\android.bat device <adb-serial>` | Deploy to one device already paired over Wi-Fi or USB |
+| `.\android.bat :app:lintDebug` | Analyze the Android app |
+| `.\android.bat :app:connectedDebugAndroidTest` | Run replay and export tests with the emulator running |
+
+### Inspect a Gaussian reconstruction
+
+Run `.\android.bat emulator` and choose **Open splat PLY** → **Downloads** → **foreground.ply**. To copy the latest monitored Brush result to the running SplatLab emulator, use PowerShell from the project root.
+
+```powershell
+$best = Get-ChildItem runs/brush-*/foreground.ply | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+.\.tools\sdk\platform-tools\adb.exe -s emulator-5560 push $best.FullName /sdcard/Download/foreground.ply
+```
+
+Drag to orbit. Pinch or use **−** and **+** to zoom. **Reset** restores the starting view. **Library** closes the viewer. This preview uses OpenGL ES 3 and accepts binary little-endian degree-zero Gaussian PLY files with up to 16,384 splats, including Brush exports and the desktop baseline's `splats.ply`. For ordinary colored point clouds, open the original scan in the library.
+
+### Capture a short scan
+
+1. On a device with Google Play Services for AR, choose **Object** or **Free**. Allow camera access. The first ARCore installation may need a connection.
+2. Wait for tracking, tap **Record** and move slowly. Object mode prompts you to orbit a stationary subject. Free mode suggests overlapping views. Both use the same motion thresholds. **Pause** stops recording while tracking continues.
+3. On raw-depth devices, tap **View** to cycle between RGB, depth and confidence. Color ramps from blue to red with increasing distance or confidence. Regions without depth show the original camera image.
+4. Tap **Save scan** before leaving. Recording stops at 32 accepted frames. Unsaved frames live in memory. Saved scans stay in private app storage.
+5. Open a saved scan to browse images. **View point cloud** and **Export PLY** require valid depth. **Export dataset ZIP** also works with RGB and poses alone. The ZIP includes camera images and positions, so choose a private destination.
+
+To replay on Windows, extract the ZIP into a new directory and set `SPLATLAB_SCAN` as above. For COLMAP use `sparse/0` as the model path and `capture/rgb` as the image path. This pose-only model has no matches or triangulated points.
+
+The prototype keeps up to 150,000 occupied 10 mm cells per replay and stores registered color frames up to 320 × 240 pixels. A tracking gap pauses ingestion until the original anchor tracks again. Frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells, not the percentage of the scene scanned.
+
+### Test tracking without a phone
+
+1. Run `.\android.bat camera`. The first boot may take a minute. If a previous camera emulator is still running, close it before starting the updated launcher.
+2. Leave **Settings → Simulate depth** enabled, select **Object** or **Free**, grant camera permission, wait for **Tracking ready** and tap **Record**. Use the view button to cycle through RGB, depth and confidence.
+3. In PowerShell run `.\android.bat motion`. This plays the emulator's horizontal-plane movement and resets the view. Alternatively, hold Alt and use WASD in the emulator. Keep textured objects in view. If the floor fills the view, tracking may pause until the camera returns.
+4. Check that the frame and point counts increase. Tap **Save scan**, reopen the **Simulated** entry under **Saved scans**, then choose **View point cloud**. Drag to orbit and use **Export PLY** to save the reconstruction. **Export dataset ZIP** on the scan detail screen saves the inputs for Windows replay.
+
+The emulator defaults to **Simulate depth**. ARCore tracks camera movement against the virtual room. The app adds three colored spheres fixed to the first tracked pose, renders their depth and confidence at 160 × 120, and fuses them through the same CPU path as sensor samples. The room itself has no depth. Turning the switch off restores ordinary emulator RGB and pose capture. Physical devices retain the normal ARCore path.
+
+Saved simulated scans carry the source `simulated-spheres-v1` in the manifest and PLY header. This test exercises point-cloud reconstruction, replay and export. Physical sensor alignment, scale and drift still need hardware testing.
+
+The camera launcher uses Android Emulator 34.2.16 with SwiftShader, OpenGL ES 3 and Vulkan disabled. The main SDK emulator stays available for API 35 replay. On a new checkout, install the Android 30 default x86_64 image and create `SplatLab_API30` with `avdmanager create avd -n SplatLab_API30 -k "system-images;android-30;default;x86_64" -d medium_phone`. Run `.\android\setup-camera.ps1` once to download and verify the Windows emulator and Google Play Services for AR 1.53 emulator APK. The launcher installs the service if missing on this AVD.
+
+### New Windows checkout
+
+The workspace-local SDK and virtual device are ignored by Git. On a new machine use JDK 21, set `ANDROID_HOME` to an Android SDK and install platform-tools, SDK platform 36, Build Tools 35.0.0, emulator and the Android 35 default x86_64 image. Create the AVD with `avdmanager create avd -n SplatLab_API35 -k "system-images;android-35;default;x86_64" -d medium_phone`. Alternatively, open the `android` directory in Android Studio and choose a virtual or paired device. The separate Android build uses AGP 8.11.2, Kotlin 2.2.21, Compose Multiplatform 1.9.3 and optional ARCore 1.53.0. The debug application ID is provisional.
+
+See the [implementation plan](docs/05-implementation.md) and [validation protocol](docs/06-validation.md).
