@@ -37,15 +37,15 @@ fun rawDepth(frame: ArFrame): Raw? = try {
 
 // Full depth has no confidence map. Use unit weight for valid estimates only
 // and label it explicitly so the viewer never presents it as measured confidence.
-internal fun selectDepth(raw: Raw?, full: () -> Raw?): Raw? {
+internal fun selectDepth(raw: Raw?, objectScan: Boolean = false, full: () -> Raw?): Raw? {
     val valid = raw?.mm?.indices?.count { raw.mm[it] > 0 && raw.quality[it].toInt() != 0 } ?: 0
-    if (raw != null && valid >= maxOf(32,raw.mm.size/100)) return raw
+    if (raw != null && valid >= maxOf(32,raw.mm.size/(if (objectScan) 2 else 100))) return raw
     val dense = full()
     return if (dense != null && dense.mm.count { it > 0 } > valid) dense
         else raw?.takeIf { valid > 0 }
 }
 
-internal fun readDepth(frame: ArFrame, automatic: Boolean): Raw? = selectDepth(rawDepth(frame)) {
+internal fun readDepth(frame: ArFrame, automatic: Boolean, objectScan: Boolean): Raw? = selectDepth(rawDepth(frame),objectScan) {
     if (!automatic) null else try {
         frame.acquireDepthImage16Bits().use { image ->
             val w = image.width
@@ -101,15 +101,19 @@ internal fun matchesCameraImage(imageNs: Long, cameraNs: Long, frameNs: Long): B
 
 // ARCore raw depth is in texture coordinates. Sample the CPU image through
 // ARCore's crop mapping, never by stretching the entire YUV image.
-fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?): Sample? = try {
+fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, objectScan: Boolean = false): Sample? = try {
     frame.acquireCameraImage().use { image ->
         if (!matchesCameraImage(image.timestamp, frame.androidCameraTimestamp, frame.timestamp)) return null
         val camera = frame.camera
         val k = camera.textureIntrinsics
         val (tw,th) = k.imageDimensions
         val scale = maxOf(1, ((raw?.width ?: tw)+319)/320, ((raw?.height ?: th)+239)/240)
-        val w = (raw?.width ?: tw)/scale
-        val h = (raw?.height ?: th)/scale
+        // Keep a registered grid, sampling YUV independently of the depth
+        // resolution. Replicated depth cells add color detail, not range data.
+        val detail = objectScan && raw != null && !raw.features && raw.simulatedColors == null
+        val ratio = minOf(1.0,480.0/tw,320.0/th,image.width.toDouble()/tw,image.height.toDouble()/th)
+        val w = if (detail) (tw*ratio).roundToInt() else (raw?.width ?: tw)/scale
+        val h = if (detail) (th*ratio).roundToInt() else (raw?.height ?: th)/scale
         val lens = textureLens(camera,w,h)
         val uv = FloatArray(w*h*2)
         for (i in 0 until w*h) {
@@ -136,7 +140,9 @@ fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?): Sample? = try
             val blue = ((l+516*a) shr 8).coerceIn(0,255)
             colors[i] = 0xff000000.toInt() or (red shl 16) or (green shl 8) or blue
             if (raw != null) {
-                val j = (i/w*raw.height/h)*raw.width + (i%w*raw.width/w)
+                val j = if (detail) ((i/w*raw.height+h/2)/h).coerceAtMost(raw.height-1)*raw.width +
+                    ((i%w*raw.width+w/2)/w).coerceAtMost(raw.width-1)
+                else (i/w*raw.height/h)*raw.width + (i%w*raw.width/w)
                 mm[i] = raw.mm[j]
                 quality[i] = raw.quality[j]
                 if (mm[i] > 0 && raw.simulatedColors != null) colors[i] = raw.simulatedColors[j]

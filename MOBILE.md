@@ -2,6 +2,14 @@
 
 [Download the latest signed APK](https://github.com/jazzonaut/splatlab/releases/latest) from the release assets. Choose the file named `splatlab-<build number>.apk`. Android 8 or later is required. Camera capture depends on ARCore support. Replay and PLY viewing work without camera access.
 
+## Clean up a single object
+
+Open a saved object scan, leave **Object cleanup on**, choose **3 passes** and tap **Reconstruct** or **Reconstruct again**. This works with existing cropped scans. For a pale object, several subjects or a colorful background, turn cleanup off if parts disappear. Export the current PLY first if you want to keep it. A successful rerun replaces the local model and leaves the original frames intact.
+
+Cleanup works best on one colorful subject against a neutral surface. The box and the live preview still show the initial depth crop. The CPU trainer separates the foreground, checks view quality and tries to align matching details. It keeps the box crop if it cannot identify a consistent foreground. It cannot restore pixels missing from the recording.
+
+For a new scan, keep the whole subject inside the box. If the distance warning appears, step back toward 50 cm and use even lighting. Move slowly enough to avoid blur. With a selected box, the camera can skip views that have much less detail or coverage than the preceding views.
+
 ## Select objects before recording
 
 Open **Guide** from the library or camera for instructions. Reading the guide pauses capture. Tap **Record** to resume.
@@ -38,7 +46,7 @@ In **Saved scans**, tap the trash icon beside a scan. Check the thumbnail and ti
 
 Tap the sliders in the library and choose **Check for updates**. You can also enable **Check daily on launch**. When an update is available, choose **Download update**, then **Install update**. If Android asks, allow installs from SplatLab, return to the app and confirm the update. You can turn the permission off again afterward.
 
-Update checks contact GitHub. Scans stay on your device. The mobile app uses a separate library from development builds. From 0.3.0, use **Open reconstruction demo** to try on-device CPU training, or open a saved scan with at least four views and overlapping camera angles. Tap **Reconstruct**, keep the app open, then choose **View reconstruction** or **Export splat PLY**. The CPU trainer shows the best model so far while fitting colors and checking splat sizes. From 0.4.0, scans with no usable depth can also attempt reconstruction from photo matches. Move sideways while keeping the same textured surfaces visible. The live point count can stay at zero even if a photo draft appears.
+Update checks contact GitHub. Scans stay on your device. The mobile app uses a separate library from development builds. From 0.3.0, use **Open reconstruction demo** to try on-device CPU training, or open a saved scan with at least four views and overlapping camera angles. Tap **Reconstruct**, keep the app open, then choose **View reconstruction** or **Export splat PLY**. The CPU trainer shows the best model so far while fitting colors and checking geometry. From 0.4.0, scans with no usable depth can also attempt reconstruction from photo matches. Move sideways while keeping the same textured surfaces visible. The live point count can stay at zero even if a photo draft appears.
 
 ## Verifying the app
 

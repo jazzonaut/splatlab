@@ -2,7 +2,7 @@ package splatlab
 
 import kotlin.math.*
 
-private class Photo(val sample: Sample) {
+internal class Photo(val sample: Sample) {
     val frame = sample.frame
     val pose = frame.scanFromCameraGL
     val width = frame.imageSize[0]

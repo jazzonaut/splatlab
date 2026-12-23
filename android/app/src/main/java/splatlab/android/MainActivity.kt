@@ -261,7 +261,8 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     } else Image(image,"Camera frame",Modifier.fillMaxWidth().height(220.dp))
                     if (live == null && frames.size > 1) Slider(index.toFloat(),{ index = it.toInt() },
                         valueRange = 0f..frames.lastIndex.toFloat(),steps = frames.size-2)
-                    if (frames.size >= 4) ReconstructionControls(folder,trainer,replay.points.isNotEmpty(),open,export)
+                    if (frames.size >= 4) ReconstructionControls(folder,trainer,replay.points.isNotEmpty(),open,export,
+                        !simulated && frames.all { it.objectCrop && it.objectCount <= 1 })
                     else Text("Reconstruction needs at least four tracked views.")
                     if (replay.points.isNotEmpty()) {
                         Button(onClick = { viewer = true },modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) { Text("View point cloud") }

@@ -10,8 +10,8 @@ internal fun prepareTraining(scan: ScanDirectory, input: File, output: File, ste
     val frames = scan.frames
     require(steps in 1..2000)
     require(frames.size in 4..32) { "Capture at least four views." }
-    require(frames.all { it.segment == 0 && it.tracking == "TRACKING" && it.imageSize.max() <= 320 }) {
-        "Use a single tracked scan with images up to 320 pixels."
+    require(frames.all { it.segment == 0 && it.tracking == "TRACKING" && it.imageSize.max() <= 480 }) {
+        "Use a single tracked scan with images up to 480 pixels."
     }
     val simulated = scan.manifest.depthSource == SimulatedDepth.SOURCE
     val seeds = linkedMapOf<Triple<Int,Int,Int>,Point>()

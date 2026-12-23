@@ -61,6 +61,7 @@ internal class CameraRenderer(
     private var anchor: Anchor? = null
     private var lost = false
     private var failed = false
+    private val quality = splatlab.CaptureQuality()
     private var lastCheck = 0L
     private var width = 1
     private var height = 1
@@ -244,10 +245,11 @@ internal class CameraRenderer(
             lost = false
             val view = ViewDirection.fromCameraZ(camera.pose.zAxis)
             if (!recording.simulated) {
-                val measured = if (depth) readDepth(frame,depthMode == Config.DepthMode.AUTOMATIC) else null
+                val measured = if (depth) readDepth(frame,depthMode == Config.DepthMode.AUTOMATIC,picker.active) else null
                 rendered = measured ?: trackingDepth(frame)
             }
             var missed = false
+            var rejection: String? = null
             if (picker.active || recording.simulated || (running && !recording.full)) {
                 val origin = anchor ?: session.createAnchor(camera.pose).also { anchor = it }
                 val relative = origin.pose.inverse().compose(camera.pose)
@@ -261,19 +263,21 @@ internal class CameraRenderer(
                 if (picker.active) picker.update(frame,origin,pose,rendered,session,recording.frames.isNotEmpty())
                 if (running && !picker.blocked && recording.accepts(frame.timestamp,pose) &&
                     guide.wants(recording.frames.lastOrNull()?.scanFromCameraGL,pose,view)) {
-                    val capture = captureSample(frame,pose,recording.frames.size+1,rendered)
+                    val capture = captureSample(frame,pose,recording.frames.size+1,rendered,picker.boxes.isNotEmpty())
                     val selected = capture?.keepObjects(picker.boxes)
                     missed = selected == null && picker.boxes.isNotEmpty()
-                    selected?.let { sample ->
-                        recording.append(sample)
+                    if (!recording.simulated && selected?.frame?.objectCrop == true) rejection = quality.check(selected)
+                    if (selected != null && rejection == null) {
+                        recording.append(selected)
                         guide.captured(view)
-                        coverage.add(sample)
+                        coverage.add(selected)
                         stats = coverage.stats(recording.replay.points.size)
                     }
                 }
             }
             draw(frame,rendered)
             val hint = when {
+                rejection != null -> rejection
                 missed -> "Keep the box in view and move slowly for depth"
                 recording.full -> "Frame limit reached · Save scan"
                 !running -> "Tracking ready · ${guide.mode.title}"
@@ -282,6 +286,7 @@ internal class CameraRenderer(
             }
             val source = when {
                 recording.simulated -> "Simulated depth"
+                picker.active && picker.distanceCm in 1..29 -> "About ${picker.distanceCm} cm · Step back for steadier depth"
                 rendered?.features == true -> "Sparse tracking points · Keep moving sideways"
                 !depth -> "RGB only · Move sideways for photo reconstruction"
                 rendered == null -> "Waiting for depth · Move sideways slowly"

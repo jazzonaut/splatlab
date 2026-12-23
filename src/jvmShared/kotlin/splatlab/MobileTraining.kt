@@ -5,13 +5,15 @@ import kotlin.math.*
 
 private data class MobileView(val frame: Frame, val target: DoubleArray)
 internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String,
-                                 val adaptive: Boolean, val fixedMse: Double)
+                                 val adaptive: Boolean, val fixedMse: Double, val omitted: List<Int> = emptyList(),
+                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false)
 
 // Reduce rasterization cost while preserving pixel-center calibration.
-private fun trainingView(sample: Sample, simulated: Boolean): MobileView {
+private fun trainingView(sample: Sample, simulated: Boolean, original: Sample?): MobileView {
     val f = sample.frame
     val (w,h) = f.imageSize
-    val factor = (max(w,h)+95)/96
+    val limit = if (f.objectCrop && !simulated) 160 else 96
+    val factor = (max(w,h)+limit-1)/limit
     val width = w/factor
     val height = h/factor
     require(width > 0 && height > 0)
@@ -23,6 +25,13 @@ private fun trainingView(sample: Sample, simulated: Boolean): MobileView {
         if (simulated && sample.mm[i] == 0) continue
         val base = 3*(y/factor*width + x/factor)
         for (c in 0..2) pixels[base+c] += ((sample.colors[i] ushr (16-8*c)) and 255)/(255.0*factor*factor)
+    }
+    // Black outside the recorded box means unobserved, not black paint.
+    if (original != null) {
+        for (i in 0 until width*height) {
+            val center = (i/width*factor+factor/2)*w + i%width*factor+factor/2
+            if (original.mm[center] == 0) for (c in 0..2) pixels[3*i+c] = Double.NaN
+        }
     }
     return MobileView(f.copy(imageSize=listOf(width,height),intrinsicsPx=lens,depth=null),pixels)
 }
@@ -109,18 +118,18 @@ private class MobileGrid(cropped: Boolean = false) {
     }
 }
 
-/** Fixed geometry, depth-weighted RGB initialization and multi-view color fitting. */
+/** Depth-weighted seeds, optional object cleanup and validation-selected refinement. */
 internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, passes: Int,
-                         preview: ((SplatModel) -> Unit)? = null, progress: (Int) -> Unit): MobileResult {
+                         preview: ((SplatModel) -> Unit)? = null, cleanup: Boolean = true, progress: (Int) -> Unit): MobileResult {
     val frames = source.frames
     require(passes in 1..8)
     require(frames.size in 4..32) { "Capture at least four views." }
-    require(frames.all { it.tracking == "TRACKING" && it.segment == 0 && it.imageSize.max() <= 320 }) {
+    require(frames.all { it.tracking == "TRACKING" && it.segment == 0 && it.imageSize.max() <= (if (it.objectCrop) 480 else 320) && it.imageSize.min() <= 320 }) {
         "Choose a single tracked scan."
     }
     val cropped = frames.first().objectCrop
     require(frames.all { it.objectCrop == cropped })
-    val grid = MobileGrid(cropped)
+    var grid = MobileGrid(cropped)
     val training = mutableListOf<MobileView>()
     val validation = mutableListOf<MobileView>()
     val seen = mutableSetOf<String>()
@@ -133,10 +142,16 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
         val middle = (range.first+range.last)/2
         range.minBy { abs(it-middle) + if (frames[it].depth == null) 0 else frames.size }
     }.toSet()
+    val fit = if (cleanup && cropped && !simulated && frames.all { it.depth != null && it.objectCount <= 1 }) {
+        refineObjects(source,holdout) { progress(-2) }
+    } else null
     for (index in frames.indices) {
         progress(0)
-        val sample = source.read(index)
-        val view = trainingView(sample,simulated)
+        val sample = if (fit == null) source.read(index) else fit.samples[index] ?: continue
+        // Train colors only on foreground. Score against all observed pixels,
+        // including the background that should be transparent after cleanup.
+        val observed = if (fit == null) null else if (index in holdout) fit.originals[index] else sample
+        val view = trainingView(sample,simulated,observed)
         if (index in holdout) {
             validation.add(view)
         } else {
@@ -165,24 +180,63 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     require(grid.cells.size >= 32) {
         "Too few matching details. Move sideways around a textured subject in good light. Keep views overlapping."
     }
-    val model = grid.model(geometry)
-    val scales = grid.scales()
+    if (fit != null) {
+        val cameras = fit.samples.filterKeys { it !in holdout }.values
+        var checked = 0
+        val supported = grid.cells.filterValues { seed ->
+            if (checked++ % 256 == 0) progress(-2)
+            val p = seed.position*(1/seed.weight)
+            var hits = 0
+            var tested = 0
+            for (s in cameras) {
+                val f = s.frame
+                val (x,y) = f.intrinsicsPx.project(p,f.scanFromCameraGL) ?: continue
+                val (w,h) = f.imageSize
+                val u = x.roundToInt()
+                val v = y.roundToInt()
+                if (u !in 0 until w || v !in 0 until h) continue
+                tested++
+                if (s.mm[v*w+u] != 0) hits++
+            }
+            hits >= 2 && hits*5 >= tested*3
+        }
+        if (supported.size >= max(32,grid.cells.size/5)) grid.cells.keys.retainAll(supported.keys)
+    }
+    var model = grid.model(geometry)
     fun score(candidate: GaussianBaseline): Double {
         var sum = 0.0
         var n = 0
         for (view in validation) {
             val image = candidate.render(view.frame)
             for (i in image.indices) {
+                if (view.target[i].isNaN()) continue
+                n++
                 val delta = image[i]-view.target[i]
                 sum += delta*delta
             }
-            n += image.size
         }
+        require(n > 0) { "No validation pixels in the selected object." }
         return sum/n
     }
+    var silhouette = false
+    if (fit != null) {
+        val candidate = MobileGrid(true)
+        silhouetteDepth(fit.samples.filterKeys { it !in holdout }.values.toList(),{ progress(-2) },candidate::add)
+        if (candidate.cells.size >= max(64,grid.cells.size/5)) {
+            val alternate = candidate.model(geometry)
+            if (score(alternate) < score(model)) {
+                model = alternate
+                grid = candidate
+                silhouette = true
+            }
+        }
+    }
+    val scales = grid.scales()
     val initial = score(model)
     var best = initial
     var winner = 0
+    val refineGeometry = cropped && !simulated
+    var selected = if (refineGeometry) model.duplicate() else null
     var fixed = model.resized(scales)
     model.save(file)
     preview?.invoke(model.snapshot())
@@ -198,6 +252,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
             winner = pass
             model.save(file)
             fixed = model.resized(scales)
+            if (refineGeometry) selected = model.duplicate()
             preview?.invoke(model.snapshot())
         }
         progress(pass)
@@ -227,10 +282,32 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
         if (error < best) {
             best = error
             refined.save(file)
+            if (refineGeometry) selected = refined.duplicate()
             preview?.invoke(refined.snapshot())
         }
     }
-    return MobileResult(grid.cells.size,fixedPass,initial,best,geometry,best < fixedMse,fixedMse)
+    val adaptive = best < fixedMse
+    var adjusted = false
+    if (refineGeometry) {
+        var candidate = requireNotNull(selected)
+        repeat(3) {
+            for (view in training) {
+                progress(passes)
+                candidate.accumulateGeometry(view.frame,view.target)
+            }
+            candidate = candidate.move()
+            val error = score(candidate)
+            if (error < best) {
+                adjusted = true
+                best = error
+                candidate.save(file)
+                preview?.invoke(candidate.snapshot())
+            }
+        }
+    }
+    val omitted = if (fit == null) emptyList() else frames.indices.filterNot { it in fit.samples }.map { frames[it].frameId }
+    return MobileResult(grid.cells.size,fixedPass,initial,best,geometry,adaptive,fixedMse,omitted,
+        fit?.aligned ?: 0,fit != null,adjusted,silhouette)
 }
 
 /** Single-worker preview. Inputs are append-only snapshots taken on the capture thread. */

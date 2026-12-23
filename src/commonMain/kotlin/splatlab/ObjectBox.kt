@@ -76,5 +76,5 @@ internal fun Sample.keepObjects(boxes: List<ObjectBox>): Sample? {
         mm[i] = 0
         confidence[i] = 0
     }
-    return if (kept < 8) null else copy(frame=frame.copy(objectCrop=true))
+    return if (kept < 8) null else copy(frame=frame.copy(objectCrop=true,objectCount=boxes.size))
 }

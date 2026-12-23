@@ -66,6 +66,14 @@ The percentage is the fraction of sampled areas with multiple angles. It can dro
 
 **Span** is the largest distance between recorded camera positions. Without live samples the guide instead tracks sideways travel relative to the starting camera direction. The 10 cm target is a starting suggestion for photo matching. Capture at least four overlapping views with visible detail and try **Reconstruct** after saving.
 
+## Clean up a single object
+
+Open a saved object scan, leave **Object cleanup on**, choose **3 passes** and tap **Reconstruct** or **Reconstruct again**. This works with existing cropped scans. For a pale object, several subjects or a colorful background, turn cleanup off if parts disappear. Export the current PLY first if you want to keep it. A successful rerun replaces the local model and leaves the original frames intact.
+
+Cleanup works best on one colorful subject against a neutral surface. The box and the live preview still show the initial depth crop. The CPU trainer separates the foreground, checks view quality and tries to align matching details. It keeps the box crop if it cannot identify a consistent foreground. It cannot restore pixels missing from the recording.
+
+For a new scan, keep the whole subject inside the box. If the distance warning appears, step back toward 50 cm and use even lighting. Move slowly enough to avoid blur. With a selected box, the camera can skip views that have much less detail or coverage than the preceding views.
+
 ## Select objects before recording
 
 Open **Guide** from the library or camera for instructions. Reading the guide pauses capture. Tap **Record** to resume.
@@ -87,7 +95,7 @@ The draft uses depth or tracking landmarks as they arrive. With too few points, 
 
 Phone builds from **0.3.0** include an offline CPU trainer. Use **Open reconstruction demo** for a camera-free test. For a real scan, tap **Choose scan mode** and select a mode on an ARCore device. Move slowly around the subject and save at least four tracked views with usable depth. Open the saved scan, select **3 passes** or **8 passes**, tap **Reconstruct** and keep the app open. Tap **View reconstruction** to orbit or **Export splat PLY** to save the model. From **0.4.0**, existing RGB-only scans with four or more tracked frames also offer **Reconstruct**. The app attempts to estimate depth from overlapping photos and recorded camera poses. Keep the subject still, include textured detail and take small sideways steps. Rotating in place, glare, blur and plain surfaces can leave too few matches. The point counter measures live depth or sparse 3D tracking landmarks only. Reconstruction preserves the original files.
 
-The trainer fuses confidence-weighted depth from 0.15 to 8 m into up to 8,192 spherical Gaussians. It fits colors across views at up to 96 pixels on the longest side and keeps the lowest held-out image error, including the initial depth model. The trainer shows an interactive preview of the best model so far. It compares uniform sizes with three size profiles based on local point spacing and tries two more color passes on the strongest adaptive candidate. It keeps uniform sizes on a tie. Centers stay fixed and sparse depth can leave holes. Real-device quality and speed still need physical testing.
+The trainer fuses confidence-weighted depth from 0.15 to 8 m into up to 8,192 spherical Gaussians. It fits colors across views at up to 96 pixels on the longest side for scenes and 160 for real object scans and keeps the lowest held-out image error, including the initial depth model. The trainer shows an interactive preview of the best model so far. It compares uniform sizes with three size profiles based on local point spacing and tries two more color passes on the strongest adaptive candidate. It keeps uniform sizes on a tie. For real object scans it also tests small changes to centers and radii against held-out views. Sparse depth can leave holes. Real-device quality and speed still need physical testing.
 
 ### Optional Brush training on the emulator
 
@@ -143,7 +151,7 @@ Drag to orbit. Pinch or use **−** and **+** to zoom. **Reset** restores the st
 
 To replay on Windows, extract the ZIP into a new directory and set `SPLATLAB_SCAN` as above. For COLMAP use `sparse/0` as the model path and `capture/rgb` as the image path. This pose-only model has no matches or triangulated points.
 
-The prototype keeps up to 150,000 occupied cells per replay (10 mm for scenes and 4 mm for selected objects) and stores registered color frames up to 320 × 240 pixels. A tracking gap pauses ingestion until the original anchor tracks again. Frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells.
+The prototype keeps up to 150,000 occupied cells per replay (10 mm for scenes and 4 mm for selected objects) and stores registered color frames up to 320 × 240 pixels for scenes or 480 × 320 for selected objects with depth. A tracking gap pauses ingestion until the original anchor tracks again. Frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells.
 
 ### Test tracking without a phone
 

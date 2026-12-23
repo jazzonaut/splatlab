@@ -13,6 +13,8 @@ internal data class BoxView(val outlines: List<FloatArray> = emptyList(), val co
 
 internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
     private val pending = ConcurrentLinkedQueue<Pair<Float,Float>>()
+    var distanceCm = 0
+        private set
     val boxes = mutableListOf<ObjectBox>()
     @Volatile private var warning: String? = null
     fun tap(x: Float,y: Float) { pending.add(x to y) }
@@ -51,6 +53,11 @@ internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
                 }
             }
         }
+        distanceCm = boxes.lastOrNull()?.let { box ->
+            val center = box.corners().reduce(Vec::plus)*.125
+            val d = center-pose.center
+            (100*sqrt(d.x*d.x+d.y*d.y+d.z*d.z)).roundToInt()
+        } ?: 0
         val lens = textureLens(frame.camera,1000,1000)
         val lines = boxes.mapNotNull { box ->
             val texture = FloatArray(16)

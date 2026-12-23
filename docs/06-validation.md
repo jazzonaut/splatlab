@@ -247,3 +247,9 @@ Calculate distance error as `100 × abs(measured − reference) / reference` for
 ## Decision record for each comparison
 
 Record the build, dataset, hypothesis, method, result, competing explanation, next change and run IDs. Promote a feature to **compared** only with an equivalent reference test. If the device or reference scene is unavailable, mark the comparison **unverified**. Keep the product matrix current as decisions change.
+
+## Object reconstruction regression checks
+
+The desktop tests exercise clipped and blurred views, enclosed foreground details, multiple boxes, low contrast and a 480 × 270 input. To run the optional local check, set the SPLATLAB_TEST_SCAN environment variable to a trusted unpacked dataset folder containing manifest.json and capture, then run desktopTest with --rerun-tasks. LocalScanTest writes the two PLY files to build/local-scan. The Android instrumentation equivalent reads an optional object-fixture folder inside the debug app's private cache.
+
+For an independent comparison, render both PLYs with identical camera poses and compare projected alpha against hand-marked foreground on the same recorded pixels. Exclude pixels missing from the original crop. The trainer's cleanup and box errors use different target masks and cannot be compared directly. Keep private datasets and generated reports outside version control.

@@ -15,5 +15,8 @@ class DepthSelectionTest {
         assertNull(selectDepth(null) { null })
         val sparse = raw.copy(mm=IntArray(64) { if (it == 2) 800 else 0 })
         assertSame(sparse,selectDepth(sparse) { null })
+        val patchy = Raw(16,16,2,IntArray(256) { if (it < 50) 500 else 0 },ByteArray(256) { -1 })
+        assertSame(patchy,selectDepth(patchy) { error("Scene should use raw depth") })
+        assertSame(full,selectDepth(patchy,true) { full })
     }
 }

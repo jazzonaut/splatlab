@@ -57,7 +57,7 @@ internal class Reconstruction : ViewModel() {
         cancelled = true
     }
 
-    fun start(scan: File, models: File, steps: Int) {
+    fun start(scan: File, models: File, steps: Int, cleanup: Boolean) {
         if (running) return
         current = scan.name
         preview = null
@@ -80,19 +80,23 @@ internal class Reconstruction : ViewModel() {
                             val source = readScan(scan)
                             val context = currentCoroutineContext()
                             val result = trainMobile(source,source.manifest.depthSource == SimulatedDepth.SOURCE,
-                                output.resolve("best.ply"),steps,preview = { preview = it }) { pass ->
+                                output.resolve("best.ply"),steps,preview = { preview = it },cleanup = cleanup) { pass ->
                                 context.ensureActive()
                                 if (cancelled) throw TrainingStopped()
                                 step = pass.coerceAtLeast(0)
                                 status = when {
+                                    pass == -2 -> "Checking object and aligning views…"
                                     pass < 0 -> "Matching details across photos…"
-                                    pass == steps -> "Checking splat sizes…"
+                                    pass == steps -> "Refining splat positions and sizes…"
                                     pass == 0 -> "Preparing 3D geometry…"
                                     else -> "Refining colors…"
                                 }
                             }
                             val info = JSONObject().put("engine","cpu").put("geometry",result.geometry).put("step",result.pass)
                                 .put("totalSteps",steps).put("splats",result.count)
+                                .put("cleanup",cleanup).put("silhouette",result.silhouette)
+                                .put("aligned",result.aligned).put("segmented",result.segmented)
+                                .put("skipped",result.omitted.size).put("adjusted",result.adjusted)
                                 .put("adaptive",result.adaptive).put("fixedMse",result.fixedMse)
                                 .put("initialMse",result.initialMse).put("bestMse",result.bestMse)
                             output.resolve("selection.json").writeText(info.toString())
@@ -169,12 +173,13 @@ internal class Reconstruction : ViewModel() {
 
 @Composable
 internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDepth: Boolean, open: (File) -> Unit,
-                                    export: (android.net.Uri,File) -> Unit) {
+                                    export: (android.net.Uri,File) -> Unit, singleObject: Boolean) {
     val native = hasDepth && NativeTrainer.available
     val models = remember(scan) { scan.parentFile!!.parentFile!!.resolve("models/${scan.name}") }
     val result = remember(scan,trainer.finished) {
         models.listFiles().orEmpty().filter { it.name.startsWith("model-") }.maxByOrNull { it.name }
     }
+    var cleanup by rememberSaveable { mutableStateOf(true) }
     var steps by rememberSaveable { mutableIntStateOf(if (native) 200 else 3) }
     HorizontalDivider()
     Text("3D reconstruction",style = MaterialTheme.typography.titleMedium)
@@ -200,18 +205,31 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
             }
             if (info.optString("geometry") == "multi-view-rgb") Text("Estimated from photos")
             Text("$label · ${info.getInt("splats")} splats")
+            if (info.optBoolean("segmented")) {
+                Text("Object cleanup · "+info.optInt("skipped")+" skipped · "+info.optInt("aligned")+" aligned",
+                    style=MaterialTheme.typography.bodySmall)
+            }
+            if (info.optBoolean("cleanup") && !info.optBoolean("segmented")) {
+                Text("Kept the box crop. No consistent foreground found.",style=MaterialTheme.typography.bodySmall)
+            }
+            if (info.optBoolean("adjusted")) Text("Refined geometry",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("adaptive")) Text("Adaptive splat sizes",color=labColors.primary,style=MaterialTheme.typography.bodySmall)
             Button({ open(model) }) { Text("View reconstruction") }
             OutlinedButton({ save.launch("${scan.name}-model.ply") }) { Text("Export splat PLY") }
         }
         if (!hasDepth) Text("No depth recorded. Try estimating 3D from overlapping photos. This needs sideways movement and visible details.",style = MaterialTheme.typography.bodyMedium)
-        else if (!native) Text("On-device CPU · Refines colors across views",style = MaterialTheme.typography.bodySmall)
+        else if (!native) Text("On-device CPU · Fits the model across views",style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             for (n in if (native) listOf(3,200,2000) else listOf(3,8)) {
                 FilterChip(steps == n,{ steps = n },{ Text(if (n <= 8) "$n passes" else "$n steps") })
             }
         }
-        Button({ trainer.start(scan,models,steps) }) {
+        if (singleObject && steps <= 8) {
+            FilterChip(cleanup,{ cleanup = !cleanup },{ Text(if (cleanup) "Object cleanup on" else "Object cleanup off") })
+            Text("For one colorful object on a plain background. Turn off if details disappear.",
+                style=MaterialTheme.typography.bodySmall)
+        }
+        Button({ trainer.start(scan,models,steps,singleObject && cleanup) }) {
             Text(if (result == null) "Reconstruct" else "Reconstruct again")
         }
     }
