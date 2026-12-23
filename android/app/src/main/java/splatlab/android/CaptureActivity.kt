@@ -5,6 +5,10 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.Alignment
 import android.opengl.GLSurfaceView
 import android.os.Bundle
@@ -45,6 +49,8 @@ class CaptureActivity : ComponentActivity() {
     private var status by mutableStateOf("Starting ARCore…")
     private var running by mutableStateOf(false)
     private var saving by mutableStateOf(false)
+    private var coverage by mutableStateOf(true)
+    private var stats by mutableStateOf(CoverageStats(0,0,0,0,0))
     private var overlay by mutableIntStateOf(0)
     private var discard by mutableStateOf(false)
     private var resumed = false
@@ -111,7 +117,9 @@ class CaptureActivity : ComponentActivity() {
                                         Text(if (torch) "Torch on" else "Torch off")
                                     }
                                 }
-                                if (!autoFocus && !running && !saving) {
+                                if (stats.frames > 0) {
+                                    LiveStats(stats,coverage && overlay == 0,Modifier.align(Alignment.BottomCenter).padding(10.dp))
+                                } else if (!autoFocus && !running && !saving) {
                                     Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp),
                                         shape = MaterialTheme.shapes.medium,color = labColors.surface.copy(alpha=.85f)) {
                                         Text("Center your subject and tap for autofocus",Modifier.padding(8.dp),
@@ -120,17 +128,23 @@ class CaptureActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        Row {
+                        Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TextButton(onClick = ::requestExit, enabled = !saving) { Text("Back") }
                             val modes = listOf("RGB","Depth","Confidence")
                             if (renderer != null) {
                                 OutlinedButton(onClick = {
                                     overlay = (overlay+1)%3
                                     renderer?.overlay = overlay
-                                }) { Text(if (recording.simulated) "Simulated · ${modes[overlay]}" else "View: ${modes[overlay]}") }
+                                },contentPadding = PaddingValues(horizontal = 12.dp)) { Text(modes[overlay]) }
+                                FilterChip(coverage && overlay == 0,{
+                                    coverage = !coverage || overlay != 0
+                                    overlay = 0
+                                    renderer?.overlay = 0
+                                    renderer?.showCoverage = coverage
+                                },{ Text("Coverage") })
                             }
                         }
-                        Text(if (saving) "Saving locally…" else status, minLines = 4,
+                        Text(if (saving) "Saving locally…" else status, minLines = 3,
                             style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Button(enabled = preview != null && !saving, onClick = {
@@ -189,10 +203,10 @@ class CaptureActivity : ComponentActivity() {
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                     })
                     renderer = CameraRenderer(session,mode,recording,
-                        { window.decorView.display?.rotation ?: 0 }) { text ->
-                        val captured = recording.frames.isNotEmpty()
+                        { window.decorView.display?.rotation ?: 0 }) { text, snapshot ->
                         runOnUiThread {
-                            hasFrames = captured
+                            stats = snapshot
+                            hasFrames = snapshot.frames > 0
                             if (!saving) status = text
                         }
                     }.also { it.suggestTorch = hasTorch }
@@ -257,6 +271,45 @@ class CaptureActivity : ComponentActivity() {
             } else {
                 saving = false
                 status = "Save failed. Free some space and try again."
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveStats(stats: CoverageStats, showCoverage: Boolean, modifier: Modifier) {
+    Surface(modifier.widthIn(max = 480.dp).fillMaxWidth(),shape = MaterialTheme.shapes.large,
+        color = labColors.surface.copy(alpha=.91f)) {
+        Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                for (value in listOf("${stats.frames}/32 frames","${stats.points} points","${stats.spanCm} cm span")) {
+                    Text(value,style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.Bold)
+                }
+            }
+            if (showCoverage) {
+                val percent = stats.percent
+                if (percent == null) {
+                    Text("Photo matching · ${stats.lateralCm} cm sideways",style=MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(progress={ (stats.lateralCm/10f).coerceAtMost(1f) },modifier=Modifier.fillMaxWidth())
+                    Text(when {
+                        stats.lateralCm < 10 -> "Aim for 10 cm of sideways movement"
+                        stats.frames < 4 -> "Capture at least four overlapping views"
+                        else -> "No live depth · Try reconstruction after saving"
+                    },style=MaterialTheme.typography.bodySmall)
+                } else {
+                    val green = Color(0xff29ff82)
+                    Text("$percent% seen from multiple angles",style=MaterialTheme.typography.bodyMedium)
+                    LinearProgressIndicator(progress={ percent/100f },modifier=Modifier.fillMaxWidth(),color=green)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                        for ((color,label) in listOf(green to "Multi-angle",Color(0xffffc22b) to "One angle",
+                                Color(0xffff4752) to "Weak")) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Box(Modifier.size(8.dp).background(color,CircleShape))
+                                Text(label,Modifier.padding(start=5.dp),style=MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

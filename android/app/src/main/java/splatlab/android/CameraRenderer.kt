@@ -5,6 +5,8 @@ import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import com.google.ar.core.*
 import splatlab.Recording
+import splatlab.ScanCoverage
+import splatlab.CoverageStats
 import splatlab.SimulatedDepth
 import splatlab.Pose as ScanPose
 import java.nio.ByteBuffer
@@ -22,11 +24,16 @@ internal fun trackingHint(reason: TrackingFailureReason, suggestTorch: Boolean) 
     else -> "Move slowly across a well-lit, textured surface."
 }
 
-class CameraRenderer(
+internal class CameraRenderer(
     val session: Session, private val depthMode: Config.DepthMode, val recording: Recording,
-    private val rotation: () -> Int, private val status: (String) -> Unit
+    private val rotation: () -> Int, private val report: (String,CoverageStats) -> Unit
 ) : GLSurfaceView.Renderer {
     val depth = depthMode != Config.DepthMode.DISABLED
+    private val coverage = ScanCoverage()
+    private var stats = coverage.stats(0)
+    private var dots: CoverageRenderer? = null
+    @Volatile var showCoverage = true
+    private fun status(text: String) = report(text,stats)
     @Volatile var running = false
     @Volatile var suggestTorch = false
     @Volatile var overlay = 0
@@ -104,6 +111,12 @@ class CameraRenderer(
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,ByteBuffer.allocateDirect(4))
         glUniform1i(glGetUniformLocation(program,"rgb"),0)
         glUniform1i(glGetUniformLocation(program,"diagnostic"),1)
+        dots = try {
+            CoverageRenderer(::shader)
+        } catch (e: IllegalStateException) {
+            android.util.Log.w("SplatLab","Point drawing unavailable",e)
+            null
+        }
         session.setCameraTextureName(textures[0])
     }
 
@@ -152,6 +165,9 @@ class CameraRenderer(
             glEnableVertexAttribArray(loc)
         }
         glDrawArrays(GL_TRIANGLE_STRIP,0,4)
+        if (showCoverage && overlay == 0 && !lost && coverage.points.isNotEmpty()) {
+            anchor?.let { dots?.draw(coverage,frame.camera,it,raw,minOf(width,height)) }
+        }
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -159,6 +175,7 @@ class CameraRenderer(
         try {
             val angle = rotation()
             if (angle != orientation) {
+                lastCheck = 0L
                 session.setDisplayGeometry(angle,width,height)
                 orientation = angle
             }
@@ -184,7 +201,7 @@ class CameraRenderer(
                     recording.frames.isEmpty() -> "Waiting to record"
                     else -> "Recording paused"
                 }
-                status("$phase · ${trackingHint(reason,suggestTorch)}\n${recording.frames.size}/32 frames · ${recording.replay.points.size} points")
+                status("$phase · ${trackingHint(reason,suggestTorch)}")
                 return
             }
             lost = false
@@ -202,14 +219,23 @@ class CameraRenderer(
                     rendered = Raw(scene.width,scene.height,frame.timestamp,scene.mm,scene.confidence,scene.colors)
                 }
                 if (running && recording.accepts(frame.timestamp,pose)) {
-                    captureSample(frame,pose,recording.frames.size+1,rendered)?.let(recording::append)
+                    captureSample(frame,pose,recording.frames.size+1,rendered)?.let { sample ->
+                        recording.append(sample)
+                        coverage.add(sample)
+                        stats = coverage.stats(recording.replay.points.size)
+                    }
                 }
             }
             draw(frame,rendered)
             val hint = when {
                 recording.full -> "Frame limit reached · Save scan"
                 !running -> "Tracking ready"
-                recording.mode == "Object" -> "Keep the object centered and circle slowly"
+                stats.frames >= 4 && stats.lateralCm < 6 -> "Step sideways. Keep the subject in view."
+                stats.frames >= 4 && stats.samples == 0 -> "Keep overlapping views for photo matching"
+                showCoverage && overlay == 0 && stats.samples > 0 && dots == null -> "Dot display unavailable on this device"
+                showCoverage && overlay == 0 && stats.amber > 0 && stats.multiple*2 < stats.samples ->
+                    "Move sideways to revisit the amber areas"
+                recording.mode == "Object" -> "Keep the subject centered. Cover the sides you want."
                 else -> "Move slowly with overlapping views"
             }
             val source = when {
@@ -221,7 +247,7 @@ class CameraRenderer(
                 rendered?.automatic == true -> "Automatic depth"
                 else -> "Raw depth"
             }
-            status("$hint\n$source\n${recording.frames.size}/32 frames · ${recording.replay.points.size} points")
+            status("$hint\n$source")
         } catch (e: Exception) {
             failed = true
             status("Camera stopped: ${e.javaClass.simpleName}. Save any captured frames.")

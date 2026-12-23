@@ -41,6 +41,18 @@ Remove-Item Env:SPLATLAB_SCAN
 
 Open `runs/train-<timestamp>/` and compare the **initial**, **trained** and **target** PNGs for each held-out view. The folder also contains the training seed cloud, `splats.ply` and `provenance.json` with the input hash, frame split, settings and scores. The trainer fits color only, with fixed positions, opacity and size. It accepts simulated sphere scans and masks out the room. See [training results](docs/06-validation.md#desktop-training-baseline) for limitations.
 
+## Live scan coverage
+
+In **Object** or **Free**, tap **Record**. **Coverage** starts on in RGB view. Switch it off for a clean image or select it from Depth or Confidence to return to the RGB overlay. Recording and export are unchanged.
+
+- **Amber** marks a sampled surface seen from one angle. Move sideways while keeping it in view.
+- **Green** means another depth observation saw that area from a direction at least 5° away from its first usable view.
+- **Red** marks only weak readings so far. Try more light and a slower pass. No dot means no sample is shown there.
+
+The percentage is the fraction of sampled areas with multiple angles. It can drop as you reveal new areas. It does not measure object completeness. Stop when you have covered the part you want. A one-sided scan is fine. The overlay samples 4 cm cells from 15 cm to 8 m, with at most 16,000 dots. Values below 64 out of 255 count as weak. Automatic depth has no confidence map and uses all valid estimates. Depth noise, sparse landmarks and tracking drift can affect the estimate. Dots hide when tracking pauses.
+
+**Span** is the largest distance between recorded camera positions. Without live samples the guide instead tracks sideways travel relative to the starting camera direction. The 10 cm target is a starting suggestion for photo matching. Capture at least four overlapping views with visible detail and try **Reconstruct** after saving.
+
 ## Reconstruct inside SplatLab
 
 Phone builds from **0.3.0** include an offline CPU trainer. Use **Open reconstruction demo** for a camera-free test. For a real scan, choose **Object** or **Free** on an ARCore device. Move slowly around the subject and save at least four tracked views with usable depth. Open the saved scan, select **3 passes** or **8 passes**, tap **Reconstruct** and keep the app open. Tap **View reconstruction** to orbit or **Export splat PLY** to save the model. From **0.4.0**, existing RGB-only scans with four or more tracked frames also offer **Reconstruct**. The app attempts to estimate depth from overlapping photos and recorded camera poses. Keep the subject still, include textured detail and take small sideways steps. Rotating in place, glare, blur and plain surfaces can leave too few matches. The point counter measures live depth or sparse 3D tracking landmarks only. Photo estimation runs after saving and preserves the original files.
