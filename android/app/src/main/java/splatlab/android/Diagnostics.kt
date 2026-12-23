@@ -23,10 +23,11 @@ fun cameraReport(context: Context): String = try {
         val session = Session(context)
         try {
             val depth = session.isDepthModeSupported(Config.DepthMode.RAW_DEPTH_ONLY)
+            val automatic = session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
             val configs = session.getSupportedCameraConfigs(CameraConfigFilter(session)).map {
                 "${it.facingDirection} · CPU ${it.imageSize} · ${it.fpsRange} fps"
             }.distinct()
-            "ARCore installed · Raw depth ${if (depth) "supported" else "unavailable"}\n" +
+            "ARCore installed · Automatic depth ${if (automatic) "supported" else "unavailable"} · Raw depth ${if (depth) "supported" else "unavailable"}\n" +
                 configs.joinToString("\n")
         } finally {
             session.close()

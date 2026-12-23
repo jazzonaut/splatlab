@@ -4,7 +4,7 @@ import java.io.File
 import kotlin.math.*
 
 private data class MobileView(val frame: Frame, val target: DoubleArray)
-internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double)
+internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String)
 
 // Reduce rasterization cost while preserving pixel-center calibration.
 private fun trainingView(sample: Sample, simulated: Boolean): MobileView {
@@ -91,7 +91,9 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     val seen = mutableSetOf<String>()
     // Prefer RGB-only frames for validation when raw depth is intermittent.
     val count = max(1,frames.size/5)
-    val holdout = List(count) { i ->
+    // Preserve consecutive baselines when there are no depth observations.
+    val holdout = if (frames.none { it.depth != null }) frames.indices.toList().takeLast(count).toSet()
+    else List(count) { i ->
         val range = i*frames.size/count until (i+1)*frames.size/count
         val middle = (range.first+range.last)/2
         range.minBy { abs(it-middle) + if (frames[it].depth == null) 0 else frames.size }
@@ -108,10 +110,28 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
             if (depth != null && seen.add(depth.timestampNs)) grid.add(sample)
         }
     }
-    require(grid.cells.size >= 32) { "Too little depth. Move slowly around the subject and capture more views." }
+    val geometry = when {
+        simulated -> SimulatedDepth.SOURCE
+        grid.cells.size < 32 -> {
+            grid.cells.clear()
+            estimatePhotoDepth(source,frames.indices.filterNot { it in holdout },{ progress(-1) },grid::add)
+            "multi-view-rgb"
+        }
+        frames.any { it.depth?.source == "arcore-features" } -> {
+            if (grid.cells.size < 500) {
+                estimatePhotoDepth(source,frames.indices.filterNot { it in holdout },{ progress(-1) },grid::add)
+            }
+            "arcore-tracking-and-depth"
+        }
+        frames.any { it.depth?.source == "arcore-automatic" } -> "arcore-depth"
+        else -> "arcore-raw"
+    }
+    require(grid.cells.size >= 32) {
+        "Too few matching details. Move sideways around a textured subject in good light. Keep views overlapping."
+    }
     val seeds = grid.cells.values
     val model = GaussianBaseline(seeds.map { it.position*(1/it.weight) },min(.05,grid.size*.5),
-        if (simulated) SimulatedDepth.SOURCE else "arcore-raw")
+        geometry)
     seeds.forEachIndexed { id,s -> model.initialize(id,s.r/s.weight,s.g/s.weight,s.b/s.weight) }
     fun score(): Double {
         var sum = 0.0
@@ -144,5 +164,5 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
         }
         progress(pass)
     }
-    return MobileResult(seeds.size,winner,initial,best)
+    return MobileResult(seeds.size,winner,initial,best,geometry)
 }

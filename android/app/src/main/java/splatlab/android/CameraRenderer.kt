@@ -23,9 +23,10 @@ internal fun trackingHint(reason: TrackingFailureReason, suggestTorch: Boolean) 
 }
 
 class CameraRenderer(
-    val session: Session, val depth: Boolean, val recording: Recording,
+    val session: Session, private val depthMode: Config.DepthMode, val recording: Recording,
     private val rotation: () -> Int, private val status: (String) -> Unit
 ) : GLSurfaceView.Renderer {
+    val depth = depthMode != Config.DepthMode.DISABLED
     @Volatile var running = false
     @Volatile var suggestTorch = false
     @Volatile var overlay = 0
@@ -121,7 +122,7 @@ class CameraRenderer(
         glBindTexture(GL_TEXTURE_EXTERNAL_OES,textures[0])
         glActiveTexture(GL_TEXTURE1)
         glBindTexture(GL_TEXTURE_2D,textures[1])
-        val mode = if (raw == null) 0 else if (raw.simulatedColors != null && overlay == 0) 3 else overlay
+        val mode = if (raw == null || (raw.automatic && overlay == 2)) 0 else if (raw.simulatedColors != null && overlay == 0) 3 else overlay
         if (raw != null && mode != 0 && (uploaded !== raw || uploadedMode != mode)) {
             uploaded = raw
             uploadedMode = mode
@@ -165,9 +166,8 @@ class CameraRenderer(
             val frame = session.update()
             if (frame.timestamp == 0L) return
             val tick = frame.timestamp-lastCheck >= 150_000_000L
-            val raw = if (depth && overlay != 0) rawDepth(frame) else null
             if (!tick) {
-                draw(frame,rendered ?: raw)
+                draw(frame,rendered)
                 return
             }
             lastCheck = frame.timestamp
@@ -175,7 +175,7 @@ class CameraRenderer(
             if (camera.trackingState != TrackingState.TRACKING ||
                 anchor?.trackingState?.let { it != TrackingState.TRACKING } == true) {
                 rendered = null
-                draw(frame,raw)
+                draw(frame,null)
                 if (running && !lost && recording.frames.isNotEmpty()) recording.gaps++
                 lost = true
                 val reason = camera.trackingFailureReason
@@ -188,6 +188,10 @@ class CameraRenderer(
                 return
             }
             lost = false
+            if (!recording.simulated) {
+                val measured = if (depth) readDepth(frame,depthMode == Config.DepthMode.AUTOMATIC) else null
+                rendered = measured ?: trackingDepth(frame)
+            }
             if (recording.simulated || (running && !recording.full)) {
                 val origin = anchor ?: session.createAnchor(camera.pose).also { anchor = it }
                 val relative = origin.pose.inverse().compose(camera.pose)
@@ -198,18 +202,26 @@ class CameraRenderer(
                     rendered = Raw(scene.width,scene.height,frame.timestamp,scene.mm,scene.confidence,scene.colors)
                 }
                 if (running && recording.accepts(frame.timestamp,pose)) {
-                    val sampleDepth = rendered ?: raw ?: if (depth) rawDepth(frame) else null
-                    captureSample(frame,pose,recording.frames.size+1,sampleDepth)?.let(recording::append)
+                    captureSample(frame,pose,recording.frames.size+1,rendered)?.let(recording::append)
                 }
             }
-            draw(frame,rendered ?: raw)
+            draw(frame,rendered)
             val hint = when {
                 recording.full -> "Frame limit reached · Save scan"
                 !running -> "Tracking ready"
                 recording.mode == "Object" -> "Keep the object centered and circle slowly"
                 else -> "Move slowly with overlapping views"
             }
-            status("$hint\n${recording.frames.size}/32 frames · ${recording.replay.points.size} points")
+            val source = when {
+                recording.simulated -> "Simulated depth"
+                rendered?.features == true -> "Sparse tracking points · Keep moving sideways"
+                !depth -> "RGB only · Move sideways for photo reconstruction"
+                rendered == null -> "Waiting for depth · Move sideways slowly"
+                rendered?.automatic == true && overlay == 2 -> "No confidence map for automatic depth · Showing RGB"
+                rendered?.automatic == true -> "Automatic depth"
+                else -> "Raw depth"
+            }
+            status("$hint\n$source\n${recording.frames.size}/32 frames · ${recording.replay.points.size} points")
         } catch (e: Exception) {
             failed = true
             status("Camera stopped: ${e.javaClass.simpleName}. Save any captured frames.")

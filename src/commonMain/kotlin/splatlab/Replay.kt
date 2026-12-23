@@ -42,7 +42,7 @@ data class Lens(val fx: Double, val fy: Double, val cx: Double, val cy: Double) 
 
 @Serializable
 data class Depth(val timestampNs: String, val file: String, val confidence: String,
-                 val size: List<Int>, val calibrationId: String)
+                 val size: List<Int>, val calibrationId: String, val source: String? = null)
 
 @Serializable
 data class Frame(val frameId: Int, val segment: Int, val timestampNs: String,

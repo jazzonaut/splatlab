@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
 private fun Image.plane(index: Int) = planes[index].let { Raster(it.buffer,it.rowStride,it.pixelStride) }
 
 data class Raw(val width: Int, val height: Int, val time: Long, val mm: IntArray, val quality: ByteArray,
-               val simulatedColors: IntArray? = null)
+               val simulatedColors: IntArray? = null, val automatic: Boolean = false, val features: Boolean = false)
 
 internal fun textureLens(camera: com.google.ar.core.Camera, w: Int, h: Int): Lens {
     val k = camera.textureIntrinsics
@@ -32,6 +32,63 @@ fun rawDepth(frame: ArFrame): Raw? = try {
             Raw(w,h,image.timestamp,IntArray(w*h) { depth.depth(it%w,it/w) },
                 ByteArray(w*h) { quality.byte(it%w,it/w).toByte() })
         }
+    }
+} catch (_: NotYetAvailableException) { null }
+
+// Full depth has no confidence map. Use unit weight for valid estimates only
+// and label it explicitly so the viewer never presents it as measured confidence.
+internal fun selectDepth(raw: Raw?, full: () -> Raw?): Raw? {
+    val valid = raw?.mm?.indices?.count { raw.mm[it] > 0 && raw.quality[it].toInt() != 0 } ?: 0
+    if (raw != null && valid >= maxOf(32,raw.mm.size/100)) return raw
+    val dense = full()
+    return if (dense != null && dense.mm.count { it > 0 } > valid) dense
+        else raw?.takeIf { valid > 0 }
+}
+
+internal fun readDepth(frame: ArFrame, automatic: Boolean): Raw? = selectDepth(rawDepth(frame)) {
+    if (!automatic) null else try {
+        frame.acquireDepthImage16Bits().use { image ->
+            val w = image.width
+            val h = image.height
+            val plane = image.plane(0)
+            val mm = IntArray(w*h) { plane.depth(it%w,it/w) }
+            Raw(w,h,image.timestamp,mm,ByteArray(mm.size) { if (mm[it] > 0) -1 else 0 },automatic = true)
+        }
+    } catch (_: NotYetAvailableException) { null }
+}
+
+// ARCore's sparse tracking landmarks are world coordinates. Project them into
+// the same camera texture grid as the captured RGB, keeping the nearest hit.
+internal fun trackingDepth(frame: ArFrame): Raw? = try {
+    frame.acquirePointCloud().use { cloud ->
+        val points = cloud.points
+        if (!points.hasRemaining()) return null
+        val camera = frame.camera
+        val (tw,th) = camera.textureIntrinsics.imageDimensions
+        val scale = maxOf(1,(tw+319)/320,(th+239)/240)
+        val w = tw/scale
+        val h = th/scale
+        val lens = textureLens(camera,w,h)
+        val inverse = camera.pose.inverse()
+        val p = FloatArray(4)
+        val local = FloatArray(3)
+        val mm = IntArray(w*h)
+        val weights = ByteArray(mm.size)
+        while (points.remaining() >= 4) {
+            points.get(p)
+            inverse.transformPoint(p,0,local,0)
+            val z = -local[2]
+            if (z !in .15f..8f || p[3] !in .1f..1f) continue
+            val x = (lens.cx+lens.fx*local[0]/z).roundToInt()
+            val y = (lens.cy-lens.fy*local[1]/z).roundToInt()
+            if (x !in 0 until w || y !in 0 until h) continue
+            val i = y*w+x
+            val distance = (z*1000).roundToInt()
+            if (mm[i] != 0 && mm[i] <= distance) continue
+            mm[i] = distance
+            weights[i] = (255*p[3]).roundToInt().toByte()
+        }
+        if (mm.none { it > 0 }) null else Raw(w,h,cloud.timestamp,mm,weights,features=true)
     }
 } catch (_: NotYetAvailableException) { null }
 
@@ -89,7 +146,11 @@ fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?): Sample? = try
         val name = id.toString().padStart(6,'0')
         val calibration = "rear-$id"
         val depth = raw?.let { Depth(it.time.toString(),"capture/depth/$name.u16le",
-            "capture/confidence/$name.u8",size,calibration) }
+            "capture/confidence/$name.u8",size,calibration,when {
+                it.automatic -> "arcore-automatic"
+                it.features -> "arcore-features"
+                else -> null
+            }) }
         val record = Frame(id,0,frame.timestamp.toString(),calibration,"TRACKING",
             "capture/rgb/$name.png",size,lens,pose,depth)
         Sample(record,colors,mm,quality)

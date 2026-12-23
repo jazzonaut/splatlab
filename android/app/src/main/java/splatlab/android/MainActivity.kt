@@ -234,10 +234,11 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     Image(image,"Camera frame",Modifier.fillMaxWidth().height(220.dp))
                     if (frames.size > 1) Slider(index.toFloat(),{ index = it.toInt() },
                         valueRange = 0f..frames.lastIndex.toFloat(),steps = frames.size-2)
+                    if (frames.size >= 4) ReconstructionControls(folder,trainer,replay.points.isNotEmpty(),open,export)
+                    else Text("Reconstruction needs at least four tracked views.")
                     if (replay.points.isNotEmpty()) {
-                        ReconstructionControls(folder,trainer,open,export)
                         Button(onClick = { viewer = true },modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) { Text("View point cloud") }
-                    } else Text("RGB and poses only · No usable depth")
+                    }
                     OutlinedButton(onClick = zip,modifier = Modifier.fillMaxWidth()) { Text("Export dataset ZIP") }
                     Text("Includes images, calibration, poses and available depth.",style = MaterialTheme.typography.bodySmall,color = labColors.onSurfaceVariant)
                 }

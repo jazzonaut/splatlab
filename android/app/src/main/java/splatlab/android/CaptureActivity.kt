@@ -123,12 +123,12 @@ class CaptureActivity : ComponentActivity() {
                         Row {
                             TextButton(onClick = ::requestExit, enabled = !saving) { Text("Back") }
                             val modes = listOf("RGB","Depth","Confidence")
-                            if (renderer?.depth == true || recording.simulated) {
+                            if (renderer != null) {
                                 OutlinedButton(onClick = {
                                     overlay = (overlay+1)%3
                                     renderer?.overlay = overlay
                                 }) { Text(if (recording.simulated) "Simulated · ${modes[overlay]}" else "View: ${modes[overlay]}") }
-                            } else if (renderer != null) Text("RGB only · No depth")
+                            }
                         }
                         Text(if (saving) "Saving locally…" else status, minLines = 4,
                             style = MaterialTheme.typography.bodyMedium)
@@ -173,17 +173,22 @@ class CaptureActivity : ComponentActivity() {
                 }
                 val session = Session(this)
                 try {
-                    val raw = !recording.simulated && session.isDepthModeSupported(Config.DepthMode.RAW_DEPTH_ONLY)
+                    val mode = when {
+                        recording.simulated -> Config.DepthMode.DISABLED
+                        session.isDepthModeSupported(Config.DepthMode.AUTOMATIC) -> Config.DepthMode.AUTOMATIC
+                        session.isDepthModeSupported(Config.DepthMode.RAW_DEPTH_ONLY) -> Config.DepthMode.RAW_DEPTH_ONLY
+                        else -> Config.DepthMode.DISABLED
+                    }
                     hasTorch = runCatching {
                         getSystemService(CameraManager::class.java).getCameraCharacteristics(session.cameraConfig.cameraId)
                             .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                     }.getOrDefault(false)
                     session.configure(Config(session).apply {
                         autoFocus = focusMode == Config.FocusMode.AUTO
-                        depthMode = if (raw) Config.DepthMode.RAW_DEPTH_ONLY else Config.DepthMode.DISABLED
+                        depthMode = mode
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                     })
-                    renderer = CameraRenderer(session,raw,recording,
+                    renderer = CameraRenderer(session,mode,recording,
                         { window.decorView.display?.rotation ?: 0 }) { text ->
                         val captured = recording.frames.isNotEmpty()
                         runOnUiThread {

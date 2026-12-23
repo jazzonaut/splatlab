@@ -80,10 +80,14 @@ internal class Reconstruction : ViewModel() {
                                 output.resolve("best.ply"),steps) { pass ->
                                 context.ensureActive()
                                 if (cancelled) throw TrainingStopped()
-                                step = pass
-                                status = if (pass == 0) "Fusing depth and fitting colors…" else "Refining colors…"
+                                step = pass.coerceAtLeast(0)
+                                status = when {
+                                    pass < 0 -> "Matching details across photos…"
+                                    pass == 0 -> "Preparing 3D geometry…"
+                                    else -> "Refining colors…"
+                                }
                             }
-                            val info = JSONObject().put("engine","cpu").put("step",result.pass)
+                            val info = JSONObject().put("engine","cpu").put("geometry",result.geometry).put("step",result.pass)
                                 .put("totalSteps",steps).put("splats",result.count)
                                 .put("initialMse",result.initialMse).put("bestMse",result.bestMse)
                             output.resolve("selection.json").writeText(info.toString())
@@ -158,9 +162,9 @@ internal class Reconstruction : ViewModel() {
 }
 
 @Composable
-internal fun ReconstructionControls(scan: File, trainer: Reconstruction, open: (File) -> Unit,
+internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDepth: Boolean, open: (File) -> Unit,
                                     export: (android.net.Uri,File) -> Unit) {
-    val native = NativeTrainer.available
+    val native = hasDepth && NativeTrainer.available
     val models = remember(scan) { scan.parentFile!!.parentFile!!.resolve("models/${scan.name}") }
     val result = remember(scan,trainer.finished) {
         models.listFiles().orEmpty().filter { it.name.startsWith("model-") }.maxByOrNull { it.name }
@@ -185,14 +189,16 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, open: (
             val best = info.getInt("step")
             val label = when {
                 info.optString("engine") != "cpu" -> "Best step $best"
-                best == 0 -> "Depth initialization"
+                best == 0 -> "Initial model"
                 else -> "Best pass $best"
             }
+            if (info.optString("geometry") == "multi-view-rgb") Text("Estimated from photos")
             Text("$label · ${info.getInt("splats")} splats")
             Button({ open(model) }) { Text("View reconstruction") }
             OutlinedButton({ save.launch("${scan.name}-model.ply") }) { Text("Export splat PLY") }
         }
-        if (!native) Text("On-device CPU · Fits colors to depth geometry",style = MaterialTheme.typography.bodySmall)
+        if (!hasDepth) Text("No depth recorded. Try estimating 3D from overlapping photos. This needs sideways movement and visible details.",style = MaterialTheme.typography.bodyMedium)
+        else if (!native) Text("On-device CPU · Refines colors across views",style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             for (n in if (native) listOf(3,200,2000) else listOf(3,8)) {
                 FilterChip(steps == n,{ steps = n },{ Text(if (n <= 8) "$n passes" else "$n steps") })
