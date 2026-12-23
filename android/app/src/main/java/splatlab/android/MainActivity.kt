@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
         val scan = SyntheticScan()
         Replay(scan).apply { seek(prefs.getInt("cursor", scan.frames.size).coerceIn(0, scan.frames.size)) }
     }
+    private var exports by mutableIntStateOf(0)
     private var scans by mutableStateOf(emptyList<File>())
     private var simulate by mutableStateOf(emulatorCamera)
     private var mode by mutableStateOf<String?>(null)
@@ -49,6 +50,16 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         scans = filesDir.resolve("scans").listFiles().orEmpty()
             .filter { !it.isHidden && it.resolve("manifest.json").isFile }.sortedByDescending { it.name }
+    }
+
+    private fun removeScan(scan: File) {
+        if (scan !in scans || preparingDemo || trainer.running || exports > 0) return
+        runCatching { detachScan(filesDir,scan) }.onSuccess {
+            scans = scans - scan
+            lifecycleScope.launch(Dispatchers.IO) { cleanRemovedScans(filesDir) }
+        }.onFailure {
+            Toast.makeText(this,"Could not delete scan. Try again.",Toast.LENGTH_LONG).show()
+        }
     }
 
     private var splatUri by mutableStateOf<Uri?>(null)
@@ -72,10 +83,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveOutput(uri: Uri, writer: (java.io.OutputStream) -> Unit) {
+        exports++
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { checkNotNull(contentResolver.openOutputStream(uri,"wt")).use(writer) }
             }
+            exports--
             Toast.makeText(this@MainActivity,
                 if (result.isSuccess) "Export saved" else "Could not save export",
                 Toast.LENGTH_LONG).show()
@@ -119,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch(Dispatchers.IO) { cleanRemovedScans(filesDir) }
         simulate = savedInstanceState?.getBoolean("simulate") ?: emulatorCamera
         splatUri = savedInstanceState?.getString("splat")?.let(Uri::parse)
         selected = savedInstanceState?.getString("scan")
@@ -151,7 +165,8 @@ class MainActivity : ComponentActivity() {
                                         mode = name
                                         camera.launch(Manifest.permission.CAMERA)
                                     },{ inReplay = true },::demoScan,
-                                    { openSplat.launch(arrayOf("*/*")) },{ selected = it })
+                                    { openSplat.launch(arrayOf("*/*")) },{ selected = it },
+                                    !trainer.running && exports == 0,::removeScan)
                             } else {
                                 BackHandler { settings = false }
                                 SettingsScreen(updater,{ settings = false },{ updater.install(this@MainActivity) }) {

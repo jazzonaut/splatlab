@@ -65,7 +65,7 @@ internal fun scanTitle(id: String): String {
 @Composable
 internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, settings: () -> Unit,
                      capture: (String) -> Unit, replay: () -> Unit, demo: () -> Unit,
-                     openFile: () -> Unit, select: (String) -> Unit) {
+                     openFile: () -> Unit, select: (String) -> Unit, canDelete: Boolean, remove: (File) -> Unit) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     if (choosing) {
         ModalBottomSheet(onDismissRequest = { choosing = false },containerColor = ink,
@@ -134,7 +134,29 @@ internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, set
                         val type = if (scan.name.startsWith("sim-")) "Simulated" else "Camera"
                         Text(type + (preview?.let { " · ${it.second} frames" } ?: ""),color=muted,style=MaterialTheme.typography.bodySmall)
                     }
-                    Text("›",color=muted,fontSize=22.sp)
+                    var confirm by remember { mutableStateOf(false) }
+                    val title = scanTitle(scan.name)
+                    IconButton(onClick = { confirm = true },enabled = canDelete && !preparing) {
+                        Icon(painterResource(R.drawable.trash),"Delete $title",tint=muted)
+                    }
+                    if (confirm) AlertDialog(
+                        onDismissRequest = { confirm = false },
+                        title = { Text("Delete scan?") },
+                        text = {
+                            Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                                preview?.first?.let {
+                                    Image(it,null,Modifier.fillMaxWidth().height(126.dp).background(ink),contentScale=ContentScale.Fit)
+                                }
+                                Text(title,style=MaterialTheme.typography.titleMedium)
+                                Text("This permanently removes the captured frames, point cloud and reconstruction from this device. Exported files are kept.")
+                            }
+                        },
+                        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
+                        confirmButton = {
+                            TextButton({ confirm = false; remove(scan) },enabled=canDelete && !preparing) {
+                                Text("Delete",color=MaterialTheme.colorScheme.error)
+                            }
+                        })
                 }
             }
         }

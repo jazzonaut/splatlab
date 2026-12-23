@@ -30,6 +30,10 @@ All modes allow early saving. For reconstruction, record at least four overlappi
 
 Tap **Record** with **Coverage** on. Green dots have multiple viewing angles, amber dots need another angle and red dots have weak measurements. Focus on the surfaces you want. The percentage describes sampled areas only, so a full orbit is optional. For RGB-only scans, use the sideways movement guide and save at least four overlapping views.
 
+## Delete a saved scan
+
+In **Saved scans**, tap the trash icon beside a scan. Check the thumbnail and title, then choose **Delete** or **Cancel**. Deletion permanently removes the scan and its local reconstruction. PLY and ZIP files exported elsewhere stay in place. You can recreate the sample with **Open reconstruction demo**.
+
 ## Updating
 
 Tap the sliders in the library and choose **Check for updates**. You can also enable **Check daily on launch**. When an update is available, choose **Download update**, then **Install update**. If Android asks, allow installs from SplatLab, return to the app and confirm the update. You can turn the permission off again afterward.
