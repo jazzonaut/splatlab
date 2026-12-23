@@ -5,6 +5,10 @@ import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import com.google.ar.core.*
 import splatlab.Recording
+import splatlab.ScanGuide
+import splatlab.ScanMode
+import splatlab.ViewDirection
+import splatlab.GuideProgress
 import splatlab.ScanCoverage
 import splatlab.CoverageStats
 import splatlab.SimulatedDepth
@@ -26,14 +30,15 @@ internal fun trackingHint(reason: TrackingFailureReason, suggestTorch: Boolean) 
 
 internal class CameraRenderer(
     val session: Session, private val depthMode: Config.DepthMode, val recording: Recording,
-    private val rotation: () -> Int, private val report: (String,CoverageStats) -> Unit
+    private val rotation: () -> Int, private val report: (String,CoverageStats,GuideProgress) -> Unit
 ) : GLSurfaceView.Renderer {
     val depth = depthMode != Config.DepthMode.DISABLED
+    private val guide = ScanGuide(ScanMode.from(recording.mode))
     private val coverage = ScanCoverage()
     private var stats = coverage.stats(0)
     private var dots: CoverageRenderer? = null
     @Volatile var showCoverage = true
-    private fun status(text: String) = report(text,stats)
+    private fun status(text: String) = report(text,stats,guide.progress)
     @Volatile var running = false
     @Volatile var suggestTorch = false
     @Volatile var overlay = 0
@@ -205,6 +210,7 @@ internal class CameraRenderer(
                 return
             }
             lost = false
+            val view = ViewDirection.fromCameraZ(camera.pose.zAxis)
             if (!recording.simulated) {
                 val measured = if (depth) readDepth(frame,depthMode == Config.DepthMode.AUTOMATIC) else null
                 rendered = measured ?: trackingDepth(frame)
@@ -218,9 +224,11 @@ internal class CameraRenderer(
                     SimulatedDepth.render(textureLens(camera,scene.width,scene.height),pose,scene)
                     rendered = Raw(scene.width,scene.height,frame.timestamp,scene.mm,scene.confidence,scene.colors)
                 }
-                if (running && recording.accepts(frame.timestamp,pose)) {
+                if (running && recording.accepts(frame.timestamp,pose) &&
+                    guide.wants(recording.frames.lastOrNull()?.scanFromCameraGL,pose,view)) {
                     captureSample(frame,pose,recording.frames.size+1,rendered)?.let { sample ->
                         recording.append(sample)
+                        guide.captured(view)
                         coverage.add(sample)
                         stats = coverage.stats(recording.replay.points.size)
                     }
@@ -229,14 +237,9 @@ internal class CameraRenderer(
             draw(frame,rendered)
             val hint = when {
                 recording.full -> "Frame limit reached · Save scan"
-                !running -> "Tracking ready"
-                stats.frames >= 4 && stats.lateralCm < 6 -> "Step sideways. Keep the subject in view."
-                stats.frames >= 4 && stats.samples == 0 -> "Keep overlapping views for photo matching"
+                !running -> "Tracking ready · ${guide.mode.title}"
                 showCoverage && overlay == 0 && stats.samples > 0 && dots == null -> "Dot display unavailable on this device"
-                showCoverage && overlay == 0 && stats.amber > 0 && stats.multiple*2 < stats.samples ->
-                    "Move sideways to revisit the amber areas"
-                recording.mode == "Object" -> "Keep the subject centered. Cover the sides you want."
-                else -> "Move slowly with overlapping views"
+                else -> guide.hint(stats,view,showCoverage && overlay == 0 && stats.amber > 0 && stats.multiple*2 < stats.samples)
             }
             val source = when {
                 recording.simulated -> "Simulated depth"

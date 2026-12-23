@@ -2,6 +2,15 @@
 
 [Download the latest signed APK](https://github.com/jazzonaut/splatlab/releases/latest) from the release assets. Choose the file named `splatlab-<build number>.apk`. Android 8 or later is required. Camera capture depends on ARCore support. Replay and PLY viewing work without camera access.
 
+## Choose scan mode
+
+- **Surface** guides a sideways sweep across a flat subject.
+- **Partial object** shows the spread of your viewing angles. Stop when you have the side you want.
+- **Full object** shows a 24-segment ring of captured camera directions. Walk around a stationary subject, keeping it centered, then change height for tilted views. Gaps in the ring suggest directions to revisit.
+- **Free** keeps the original unstructured capture mode.
+
+All modes allow early saving. For reconstruction, record at least four overlapping views. The ring estimates viewing directions and cannot confirm the object is complete.
+
 ## Live coverage
 
 Tap **Record** with **Coverage** on. Green dots have multiple viewing angles, amber dots need another angle and red dots have weak measurements. Focus on the surfaces you want. The percentage describes sampled areas only, so a full orbit is optional. For RGB-only scans, use the sideways movement guide and save at least four overlapping views.

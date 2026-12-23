@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
@@ -50,6 +52,7 @@ class CaptureActivity : ComponentActivity() {
     private var running by mutableStateOf(false)
     private var saving by mutableStateOf(false)
     private var coverage by mutableStateOf(true)
+    private var progress by mutableStateOf(GuideProgress())
     private var stats by mutableStateOf(CoverageStats(0,0,0,0,0))
     private var overlay by mutableIntStateOf(0)
     private var discard by mutableStateOf(false)
@@ -118,7 +121,7 @@ class CaptureActivity : ComponentActivity() {
                                     }
                                 }
                                 if (stats.frames > 0) {
-                                    LiveStats(stats,coverage && overlay == 0,Modifier.align(Alignment.BottomCenter).padding(10.dp))
+                                    LiveStats(stats,progress,ScanMode.from(recording.mode),coverage && overlay == 0,Modifier.align(Alignment.BottomCenter).padding(10.dp))
                                 } else if (!autoFocus && !running && !saving) {
                                     Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp),
                                         shape = MaterialTheme.shapes.medium,color = labColors.surface.copy(alpha=.85f)) {
@@ -203,8 +206,9 @@ class CaptureActivity : ComponentActivity() {
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                     })
                     renderer = CameraRenderer(session,mode,recording,
-                        { window.decorView.display?.rotation ?: 0 }) { text, snapshot ->
+                        { window.decorView.display?.rotation ?: 0 }) { text, snapshot, direction ->
                         runOnUiThread {
+                            progress = direction
                             stats = snapshot
                             hasFrames = snapshot.frames > 0
                             if (!saving) status = text
@@ -277,10 +281,31 @@ class CaptureActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LiveStats(stats: CoverageStats, showCoverage: Boolean, modifier: Modifier) {
+private fun LiveStats(stats: CoverageStats, progress: GuideProgress, mode: ScanMode, showCoverage: Boolean, modifier: Modifier) {
     Surface(modifier.widthIn(max = 480.dp).fillMaxWidth(),shape = MaterialTheme.shapes.large,
         color = labColors.surface.copy(alpha=.91f)) {
         Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            if (mode != ScanMode.FREE) {
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    if (mode == ScanMode.FULL) {
+                        Canvas(Modifier.size(42.dp).padding(2.dp)) {
+                            for (i in 0 until SECTORS) {
+                                val active = progress.sectors and (1 shl i) != 0
+                                drawArc(if (active) labColors.primary else labColors.outline,
+                                    -90f-i*15f-6f,12f,false,style=Stroke(4.dp.toPx()))
+                            }
+                        }
+                    }
+                    val detail = when (mode) {
+                        ScanMode.SURFACE -> "${stats.lateralCm} cm across"
+                        ScanMode.PARTIAL -> "${progress.angle}° view spread"
+                        ScanMode.FULL -> "${progress.directions}/$SECTORS directions" +
+                            if (progress.extra > 0) " · +${progress.extra} tilted" else ""
+                        else -> ""
+                    }
+                    Text("${mode.title} · $detail",style=MaterialTheme.typography.labelLarge,color=labColors.primary)
+                }
+            }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 for (value in listOf("${stats.frames}/32 frames","${stats.points} points","${stats.spanCm} cm span")) {
                     Text(value,style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.Bold)
@@ -289,7 +314,7 @@ private fun LiveStats(stats: CoverageStats, showCoverage: Boolean, modifier: Mod
             if (showCoverage) {
                 val percent = stats.percent
                 if (percent == null) {
-                    Text("Photo matching · ${stats.lateralCm} cm sideways",style=MaterialTheme.typography.bodySmall)
+                    if (mode != ScanMode.SURFACE) Text("Photo matching · ${stats.lateralCm} cm sideways",style=MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(progress={ (stats.lateralCm/10f).coerceAtMost(1f) },modifier=Modifier.fillMaxWidth())
                     Text(when {
                         stats.lateralCm < 10 -> "Aim for 10 cm of sideways movement"

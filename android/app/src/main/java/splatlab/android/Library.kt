@@ -1,6 +1,8 @@
 package splatlab.android
 
 import android.graphics.BitmapFactory
+import splatlab.ScanMode
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,10 +61,18 @@ internal fun scanTitle(id: String): String {
     return Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, yyyy · HH:mm"))
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, settings: () -> Unit,
                      capture: (String) -> Unit, replay: () -> Unit, demo: () -> Unit,
                      openFile: () -> Unit, select: (String) -> Unit) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    if (choosing) {
+        ModalBottomSheet(onDismissRequest = { choosing = false },containerColor = ink,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            ModePicker { mode -> choosing = false; capture(mode.title) }
+        }
+    }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -79,13 +89,12 @@ internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, set
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("New scan",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                        Text("Orbit an object or explore freely.",Modifier.padding(top=6.dp),color=muted,style=MaterialTheme.typography.bodyMedium)
+                        Text("Capture one side or the whole object.",Modifier.padding(top=6.dp),color=muted,style=MaterialTheme.typography.bodyMedium)
                     }
                     Orbit()
                 }
-                Row(Modifier.padding(top=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Button({ capture("Object") },Modifier.weight(1f).heightIn(min=48.dp)) { Text("Object") }
-                    FilledTonalButton({ capture("Free") },Modifier.weight(1f).heightIn(min=48.dp)) { Text("Free") }
+                Button({ choosing = true }, Modifier.padding(top=12.dp).fillMaxWidth().heightIn(min=48.dp)) {
+                    Text("Choose scan mode")
                 }
             }
         }
@@ -168,5 +177,47 @@ internal fun SettingsScreen(updates: Updates, back: () -> Unit, install: () -> U
         }
         Text("Device checks",style=MaterialTheme.typography.titleMedium)
         CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyMedium) { devices() }
+    }
+}
+
+@Composable
+private fun ModePicker(select: (ScanMode) -> Unit) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(start=20.dp,end=20.dp,bottom=22.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text("Scan mode",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+        for (mode in ScanMode.entries) {
+            Surface({ select(mode) },shape=RoundedCornerShape(18.dp),color=panel,contentColor=labColors.onSurface) {
+                Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Canvas(Modifier.size(46.dp)) {
+                        scale(size.width/46f,pivot=Offset.Zero) {
+                            val gold = Color(0xfffcb85b)
+                            when (mode) {
+                                ScanMode.SURFACE -> {
+                                    for (i in 0..4) for (j in 0..2) drawCircle(mint,1.8f,Offset(7f+8*i,9f+7*j))
+                                    drawLine(gold,Offset(6f,34f),Offset(40f,34f),2f)
+                                    drawCircle(gold,3.5f,Offset(40f,34f))
+                                }
+                                ScanMode.PARTIAL, ScanMode.FULL -> {
+                                    drawCircle(mint,8f,Offset(23f,23f))
+                                    val sweep = if (mode == ScanMode.FULL) 360f else 150f
+                                    drawArc(gold,15f,sweep,false,Offset(4f,4f),androidx.compose.ui.geometry.Size(38f,38f),style=Stroke(2f))
+                                    drawCircle(gold,3.5f,Offset(41.35f,27.92f))
+                                }
+                                ScanMode.FREE -> {
+                                    val line = Path().apply { moveTo(5f,32f); cubicTo(13f,-15f,31f,61f,41f,12f) }
+                                    drawPath(line,mint,style=Stroke(2.5f))
+                                    drawCircle(gold,3.5f,Offset(41f,12f))
+                                }
+                            }
+                        }
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal=16.dp)) {
+                        Text(mode.title,style=MaterialTheme.typography.titleMedium)
+                        Text(mode.description,style=MaterialTheme.typography.bodyMedium,color=muted)
+                    }
+                    Text("›",color=muted,fontSize=22.sp)
+                }
+            }
+        }
     }
 }

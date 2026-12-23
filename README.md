@@ -41,9 +41,22 @@ Remove-Item Env:SPLATLAB_SCAN
 
 Open `runs/train-<timestamp>/` and compare the **initial**, **trained** and **target** PNGs for each held-out view. The folder also contains the training seed cloud, `splats.ply` and `provenance.json` with the input hash, frame split, settings and scores. The trainer fits color only, with fixed positions, opacity and size. It accepts simulated sphere scans and masks out the room. See [training results](docs/06-validation.md#desktop-training-baseline) for limitations.
 
+## Guided capture
+
+Tap **Choose scan mode**. The mode stays with the saved scan and appears when you reopen it. Each mode waits at least 0.4 seconds between recorded images and allows up to 32. Save at any time after the first frame. Reconstruction needs at least four overlapping tracked views.
+
+| Mode | Movement | Live guide |
+| --- | --- | --- |
+| Surface | Keep the phone parallel to a wall, tabletop or artwork. Sweep in overlapping rows. | Distance across the starting plane. Move at least 3 cm across the current camera plane between shots. |
+| Partial object | Walk a short arc with the subject centered. Stop when you have the side you need. | Largest angle between captured viewing directions. Move at least 6 cm or move 3 cm and change direction by 5°. |
+| Full object | Start facing the side, circle the subject and keep it centered. Move higher or lower for tilted views. | Each ring segment represents a 15° range of camera headings. The first shot sets the start. Walk in either direction. |
+| Free | Explore with overlapping views. | Original movement thresholds and coverage feedback. |
+
+Full object accepts one frame per direction plus up to eight extra frames at a different tilt (at least 12° change from a recorded direction, one per 45° sector). Move at least 3 cm between shots and point within 75° of horizontal. The ring measures camera headings. It cannot verify that the subject stayed centered or that all surfaces were captured. Check the coverage dots for gaps. There is no ring requirement for saving.
+
 ## Live scan coverage
 
-In **Object** or **Free**, tap **Record**. **Coverage** starts on in RGB view. Switch it off for a clean image or select it from Depth or Confidence to return to the RGB overlay. Recording and export are unchanged.
+In any scan mode, tap **Record**. **Coverage** starts on in RGB view. Switch it off for a clean image or select it from Depth or Confidence to return to the RGB overlay. Recording and export are unchanged.
 
 - **Amber** marks a sampled surface seen from one angle. Move sideways while keeping it in view.
 - **Green** means another depth observation saw that area from a direction at least 5° away from its first usable view.
@@ -55,7 +68,7 @@ The percentage is the fraction of sampled areas with multiple angles. It can dro
 
 ## Reconstruct inside SplatLab
 
-Phone builds from **0.3.0** include an offline CPU trainer. Use **Open reconstruction demo** for a camera-free test. For a real scan, choose **Object** or **Free** on an ARCore device. Move slowly around the subject and save at least four tracked views with usable depth. Open the saved scan, select **3 passes** or **8 passes**, tap **Reconstruct** and keep the app open. Tap **View reconstruction** to orbit or **Export splat PLY** to save the model. From **0.4.0**, existing RGB-only scans with four or more tracked frames also offer **Reconstruct**. The app attempts to estimate depth from overlapping photos and recorded camera poses. Keep the subject still, include textured detail and take small sideways steps. Rotating in place, glare, blur and plain surfaces can leave too few matches. The point counter measures live depth or sparse 3D tracking landmarks only. Photo estimation runs after saving and preserves the original files.
+Phone builds from **0.3.0** include an offline CPU trainer. Use **Open reconstruction demo** for a camera-free test. For a real scan, tap **Choose scan mode** and select a mode on an ARCore device. Move slowly around the subject and save at least four tracked views with usable depth. Open the saved scan, select **3 passes** or **8 passes**, tap **Reconstruct** and keep the app open. Tap **View reconstruction** to orbit or **Export splat PLY** to save the model. From **0.4.0**, existing RGB-only scans with four or more tracked frames also offer **Reconstruct**. The app attempts to estimate depth from overlapping photos and recorded camera poses. Keep the subject still, include textured detail and take small sideways steps. Rotating in place, glare, blur and plain surfaces can leave too few matches. The point counter measures live depth or sparse 3D tracking landmarks only. Photo estimation runs after saving and preserves the original files.
 
 The trainer fuses confidence-weighted depth from 0.15 to 8 m into up to 8,192 fixed spherical Gaussians. It fits colors across views at up to 96 pixels on the longest side and keeps the lowest held-out image error, including the initial depth model. Sparse depth can leave holes. Extra passes refine color only. Real-device quality and speed still need physical testing.
 
@@ -104,9 +117,9 @@ Drag to orbit. Pinch or use **−** and **+** to zoom. **Reset** restores the st
 
 ### Capture a short scan
 
-1. On a device with Google Play Services for AR, choose **Object** or **Free**. Allow camera access. The first ARCore installation may need a connection.
+1. On a device with Google Play Services for AR, tap **Choose scan mode** and select a mode. Allow camera access. The first ARCore installation may need a connection.
    Center your subject and tap the preview to request continuous autofocus. The focus button switches between automatic and fixed focus. ARCore chooses the focus area. Some cameras ignore focus changes. Tap **Torch off** to illuminate the scene if the active camera supports flash.
-2. Wait for tracking, tap **Record** and move slowly. Object mode prompts you to orbit a stationary subject. Free mode suggests overlapping views. Both use the same motion thresholds. **Pause** stops recording while tracking continues. If tracking drops, frame capture waits and resumes automatically. Add light, include textured edges or printed details around the object, and return slowly to a previously tracked view.
+2. Wait for tracking, tap **Record** and move slowly. Follow the guidance for the selected mode. **Pause** stops recording while tracking continues. If tracking drops, frame capture waits and resumes automatically. Add light, include textured edges or printed details around the object, and return slowly to a previously tracked view.
 3. Tap **View** to cycle between RGB, depth and confidence. Color ramps from blue to red with increasing distance or confidence. Regions without depth show the original camera image. The app requests automatic depth where supported and uses it when raw samples are sparse or missing. If depth images are unavailable, the app projects visible ARCore landmarks onto the camera image. These sparse samples are marked `arcore-features` and carry tracking confidence. Automatic depth has no measured confidence map. In this case Confidence shows RGB with an explanation. In exported frames, `depth.source` is `arcore-automatic` for full depth and the confidence bytes are a binary validity mask.
 4. Tap **Save scan** before leaving. Recording stops at 32 accepted frames. Unsaved frames live in memory. Saved scans stay in private app storage.
 5. Open a saved scan to browse images. **View point cloud** and **Export PLY** require valid depth. **Export dataset ZIP** also works with RGB and poses alone. The ZIP includes camera images and positions, so choose a private destination.
@@ -118,7 +131,7 @@ The prototype keeps up to 150,000 occupied 10 mm cells per replay and stores reg
 ### Test tracking without a phone
 
 1. Run `.\android.bat camera`. The first boot may take a minute. If a previous camera emulator is still running, close it before starting the updated launcher.
-2. Leave **Settings → Simulate depth** enabled, select **Object** or **Free**, grant camera permission, wait for **Tracking ready** and tap **Record**. Use the view button to cycle through RGB, depth and confidence.
+2. Leave **Settings → Simulate depth** enabled, choose **Free**, grant camera permission, wait for **Tracking ready** and tap **Record**. Use the view button to cycle through RGB, depth and confidence.
 3. In PowerShell run `.\android.bat motion`. This plays the emulator's horizontal-plane movement and resets the view. Alternatively, hold Alt and use WASD in the emulator. Keep textured objects in view. If the floor fills the view, tracking may pause until the camera returns.
 4. Check that the frame and point counts increase. Tap **Save scan**, reopen the **Simulated** entry under **Saved scans**, then choose **View point cloud**. Drag to orbit and use **Export PLY** to save the reconstruction. **Export dataset ZIP** on the scan detail screen saves the inputs for Windows replay.
 

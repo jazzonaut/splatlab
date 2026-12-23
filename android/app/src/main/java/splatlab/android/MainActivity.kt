@@ -225,7 +225,14 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     Text(if (result == null) "Loading scan…" else "Could not read this scan")
                 } else {
                     Text(scanTitle(folder.name), style = MaterialTheme.typography.titleLarge)
-                    if (simulated) Text("Simulated depth",color = labColors.primary)
+                    val mode = (replay.source as? ScanDirectory)?.manifest?.mode
+                    val label = when (mode) {
+                        null, "Replay", "Synthetic" -> ""
+                        "Object" -> "Object"
+                        else -> mode
+                    }
+                    val details = listOfNotNull(label.takeIf { it.isNotEmpty() },if (simulated) "Simulated depth" else null)
+                    if (details.isNotEmpty()) Text(details.joinToString(" · "),color = labColors.primary)
                     val frames = replay.source.frames
                     Text("${frames.size} frames · ${replay.points.size} points")
                     val image = remember(index) {
