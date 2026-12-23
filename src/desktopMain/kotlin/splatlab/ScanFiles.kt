@@ -36,8 +36,8 @@ fun exportCloud(folder: File, scan: ScanFiles, replay: Replay): File {
     require(replay.points.isNotEmpty())
     require(folder.mkdirs()) { "Choose a new output directory" }
     val ply = folder.resolve("points.ply")
-    val simulated = scan.manifest.depthSource == SimulatedDepth.SOURCE
-    writePly(ply.outputStream(), replay.points, simulated)
+    val simulated = scan.simulatedDepth
+    writePly(ply.outputStream(), replay.points, simulated,scan.isRoom)
     folder.resolve("provenance.json").writeText("""
         {
           "datasetSha256": "${scan.digest()}",

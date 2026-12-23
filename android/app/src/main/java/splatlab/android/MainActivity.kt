@@ -31,6 +31,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import splatlab.*
 
@@ -72,6 +73,13 @@ class MainActivity : ComponentActivity() {
         if (uri != null) splatUri = uri
     }
 
+    private val roomMesh = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val id = selected
+        if (uri != null && id != null) saveOutput(uri) {
+            writeRoomMesh(readScan(filesDir.resolve("scans/$id")),it)
+        }
+    }
+
     private val dataset = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val id = selected
         if (uri != null && id != null) {
@@ -88,7 +96,7 @@ class MainActivity : ComponentActivity() {
         if (uri != null) saveOutput(uri) { out ->
             val source = if (id == null) SyntheticScan() else readScan(filesDir.resolve("scans/$id"))
             val cloud = Replay(source).apply { seek(cursor) }
-            writePly(out,cloud.points,(source as? ScanDirectory)?.manifest?.depthSource == SimulatedDepth.SOURCE)
+            writePly(out,cloud.points,(source as? ScanDirectory)?.simulatedDepth == true,source.isRoom)
         }
     }
 
@@ -162,10 +170,10 @@ class MainActivity : ComponentActivity() {
                 val id = selected
                 val uri = splatUri
                 if (uri != null) {
-                    SplatViewer(uri) { splatUri = null }
+                    SplatViewer(uri,id?.let { filesDir.resolve("scans/$it") }) { splatUri = null }
                 } else if (id != null) {
                     SavedScan(filesDir.resolve("scans/$id"), { selected = null },
-                        { dataset.launch("scan-$id.zip") }, { launchPly(it,id) },trainer,{ splatUri = Uri.fromFile(it) },::export)
+                        { dataset.launch("scan-$id.zip") }, { launchPly(it,id) },trainer,{ splatUri = Uri.fromFile(it) },::export,{ roomMesh.launch("room-$id.zip") })
                 } else if (inReplay) {
                     BackHandler { inReplay = false }
                     Studio(synthetic, "F0", onCursor = { cursor ->
@@ -233,7 +241,7 @@ fun readScan(folder: File) = ScanDirectory(folder) { file,w,h ->
 
 @Composable
 private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Replay) -> String,
-                      trainer: Reconstruction, open: (File) -> Unit, export: (Uri,File) -> Unit) {
+                      trainer: Reconstruction, open: (File) -> Unit, export: (Uri,File) -> Unit, mesh: () -> Unit) {
     var viewer by rememberSaveable { mutableStateOf(false) }
     var index by rememberSaveable { mutableIntStateOf(0) }
     val result by produceState<Result<Replay>?>(null,folder) {
@@ -243,7 +251,7 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
     }
     BackHandler { if (viewer) viewer = false else back() }
     val replay = result?.getOrNull()
-    val simulated = (replay?.source as? ScanDirectory)?.manifest?.depthSource == SimulatedDepth.SOURCE
+    val simulated = (replay?.source as? ScanDirectory)?.simulatedDepth == true
     if (viewer && replay != null) {
         Studio(replay,if (simulated) "Simulated" else "Scan",export = { ply(replay) })
         return
@@ -267,6 +275,20 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     if (details.isNotEmpty()) Text(details.joinToString(" · "),color = labColors.primary)
                     val frames = replay.source.frames
                     Text("${frames.size} frames · ${replay.points.size} points")
+                    if (replay.source.isRoom) {
+                        val plan by produceState<RoomMap?>(null,folder) {
+                            value = withContext(Dispatchers.IO) {
+                                val survey = RoomSurvey()
+                                for (i in frames.indices) {
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    survey.add(replay.source.read(i))
+                                }
+                                survey.at(frames.last().scanFromCameraGL)
+                            }
+                        }
+                        plan?.let { RoomPlan(it,Modifier.fillMaxWidth().widthIn(max=340.dp)) }
+                        Text("Observed surfaces · Blank areas may be unscanned",style=MaterialTheme.typography.bodySmall)
+                    }
                     val image = remember(index) {
                         BitmapFactory.decodeFile(folder.resolve(frames[index].rgb).path).asImageBitmap()
                     }
@@ -306,10 +328,19 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     if (live == null && frames.size > 1) Slider(index.toFloat(),{ index = it.toInt() },
                         valueRange = 0f..frames.lastIndex.toFloat(),steps = frames.size-2)
                     if (frames.size >= 4) ReconstructionControls(folder,trainer,replay.points.isNotEmpty(),open,export,
-                        single,pick)
+                        single,pick,replay.source.isRoom)
                     else Text("Reconstruction needs at least four tracked views.")
                     if (replay.points.isNotEmpty()) {
                         Button(onClick = { viewer = true },modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) { Text("View point cloud") }
+                    }
+                    if (replay.source.isRoom) {
+                        val dense = frames.any { f -> f.depth?.let { it.source != "arcore-features" } == true }
+                        if (dense) {
+                            OutlinedButton(onClick = mesh,modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) {
+                                Text("Export textured mesh ZIP")
+                            }
+                            Text("Includes camera images. Unzip and open room.obj with its materials. Depth gaps may leave holes.",style=MaterialTheme.typography.bodySmall)
+                        } else Text("Mesh export needs surface depth. Try photo reconstruction.",style=MaterialTheme.typography.bodySmall)
                     }
                     OutlinedButton(onClick = zip,modifier = Modifier.fillMaxWidth()) { Text("Export dataset ZIP") }
                     Text("Includes images, calibration, poses and available depth.",style = MaterialTheme.typography.bodySmall,color = labColors.onSurfaceVariant)

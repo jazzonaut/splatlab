@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.widget.Toast
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,8 +52,20 @@ class CaptureActivity : ComponentActivity() {
     private var preview by mutableStateOf<GLSurfaceView?>(null)
     private var status by mutableStateOf("Starting ARCore…")
     private var running by mutableStateOf(false)
+    private var captureEnded by mutableStateOf(false)
+
+    private fun setRecording(active: Boolean) {
+        running = active
+        renderer?.running = active
+        if (active) window.addFlags(FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(FLAG_KEEP_SCREEN_ON)
+    }
+
     private var saving by mutableStateOf(false)
-    private var showPreview by mutableStateOf(false)
+    private val previewChoice by lazy { mutableStateOf(objectMode) }
+    private var showPreview get() = previewChoice.value
+        set(value) { previewChoice.value = value }
+    private var draft by mutableStateOf<PhotoDraft?>(null)
     private var coverage by mutableStateOf(true)
     private var progress by mutableStateOf(GuideProgress())
     private var stats by mutableStateOf(CoverageStats(0,0,0,0,0))
@@ -135,11 +148,18 @@ class CaptureActivity : ComponentActivity() {
                                         Text(if (torch) "Torch on" else "Torch off")
                                     }
                                 }
-                                if (showPreview && !saving) renderer?.let {
-                                    CapturePreview(it,Modifier.align(Alignment.TopEnd).padding(top=64.dp,end=10.dp).width(138.dp))
+                                if (showPreview && hasFrames && !saving) renderer?.let {
+                                    CapturePreview(it,objectMode && !recording.simulated,
+                                        Modifier.align(Alignment.TopEnd).padding(top=64.dp,end=10.dp)
+                                            .width(if (running) 140.dp else 190.dp)) { result -> draft = result }
+                                }
+                                if (!showPreview && !saving) progress.room?.let { map ->
+                                    RoomPlan(map,Modifier.align(Alignment.TopEnd).padding(top=64.dp,end=10.dp)
+                                        .width(if (running) 148.dp else 206.dp),compact=running)
                                 }
                                 if (stats.frames > 0) {
-                                    LiveStats(stats,progress,ScanMode.from(recording.mode),coverage && overlay == 0,Modifier.align(Alignment.BottomCenter).padding(10.dp))
+                                    LiveStats(stats,progress,ScanMode.from(recording.mode),
+                                        draft?.takeIf { showPreview && it.frames == stats.frames },coverage && overlay == 0,Modifier.align(Alignment.BottomCenter).padding(10.dp))
                                 } else if (!objectMode && !autoFocus && !running && !saving) {
                                     Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp),
                                         shape = MaterialTheme.shapes.medium,color = labColors.surface.copy(alpha=.85f)) {
@@ -163,21 +183,20 @@ class CaptureActivity : ComponentActivity() {
                                     renderer?.overlay = 0
                                     renderer?.showCoverage = coverage
                                 },{ Text("Coverage") })
-                                GuideButton { running = false; renderer?.running = false }
+                                GuideButton { setRecording(false) }
                             }
                         }
                         Text(if (saving) "Saving locally…" else status, minLines = 3, maxLines = 3,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                            Button(enabled = preview != null && !saving && (running || selection.warning == null), onClick = {
-                                running = !running
-                                renderer?.running = running
+                            Button(enabled = preview != null && !saving && !captureEnded && (running || selection.warning == null), onClick = {
+                                setRecording(!running)
                             }) { Text(if (running) "Pause" else "Record") }
                             OutlinedButton(enabled = hasFrames && !saving, onClick = ::save) {
                                 Text("Save scan")
                             }
-                            FilterChip(showPreview,{ showPreview = !showPreview },{ Text("3D preview") },enabled = preview != null && !saving)
+                            FilterChip(showPreview,{ showPreview = !showPreview },{ Text(if (recording.isRoom && showPreview) "Map" else "3D preview") },enabled = preview != null && !saving)
                         }
                     }
                     if (discard) AlertDialog(onDismissRequest = { discard = false },
@@ -238,7 +257,8 @@ class CaptureActivity : ComponentActivity() {
                     renderer = CameraRenderer(session,mode,recording,
                         { window.decorView.display?.rotation ?: 0 },picker) { text, snapshot, direction ->
                         runOnUiThread {
-                            if (picker.blocked && running) { running = false; renderer?.running = false }
+                            captureEnded = snapshot.frames >= recording.limit || renderer?.failed == true
+                            if (running && (picker.blocked || captureEnded)) setRecording(false)
                             progress = direction
                             stats = snapshot
                             hasFrames = snapshot.frames > 0
@@ -271,8 +291,7 @@ class CaptureActivity : ComponentActivity() {
 
     private fun stopPreview() {
         if (!resumed) return
-        running = false
-        renderer?.running = false
+        setRecording(false)
         preview?.onPause()
         renderer?.session?.pause()
         resumed = false
@@ -312,7 +331,7 @@ class CaptureActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LiveStats(stats: CoverageStats, progress: GuideProgress, mode: ScanMode, showCoverage: Boolean, modifier: Modifier) {
+internal fun LiveStats(stats: CoverageStats, progress: GuideProgress, mode: ScanMode, draft: PhotoDraft?, showCoverage: Boolean, modifier: Modifier) {
     Surface(modifier.widthIn(max = 480.dp).fillMaxWidth(),shape = MaterialTheme.shapes.large,
         color = labColors.surface.copy(alpha=.91f)) {
         Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -322,12 +341,13 @@ private fun LiveStats(stats: CoverageStats, progress: GuideProgress, mode: ScanM
                         Canvas(Modifier.size(42.dp).padding(2.dp)) {
                             for (i in 0 until SECTORS) {
                                 val active = progress.sectors and (1 shl i) != 0
-                                drawArc(if (active) labColors.primary else labColors.outline,
+                                drawArc(if (i == progress.current) Color.White else if (active) labColors.primary else labColors.outline,
                                     -90f-i*15f-6f,12f,false,style=Stroke(4.dp.toPx()))
                             }
                         }
                     }
                     val detail = when (mode) {
+                        ScanMode.ROOM -> progress.room?.let { "Up "+it.upper.countOneBits()+" · Down "+it.lower.countOneBits() } ?: "Walk slowly"
                         ScanMode.SURFACE -> "${stats.lateralCm} cm across"
                         ScanMode.PARTIAL -> "${progress.angle}° view spread"
                         ScanMode.FULL -> "${progress.directions}/$SECTORS directions" +
@@ -338,11 +358,21 @@ private fun LiveStats(stats: CoverageStats, progress: GuideProgress, mode: ScanM
                 }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                for (value in listOf("${stats.frames}/32 frames","${stats.samples} dots","${stats.spanCm} cm span")) {
+                for (value in listOf("${stats.frames}/${mode.frameLimit} frames","${stats.samples} dots","${stats.spanCm} cm span")) {
                     Text(value,style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.Bold)
                 }
             }
-            if (showCoverage) {
+            if (draft != null) {
+                Text(draft.advice(mode,progress),style=MaterialTheme.typography.labelLarge,color=labColors.primary)
+                Text("Draft · "+draft.matched+" views · "+draft.percent+"% of visible area revisited",
+                    style=MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                    for ((label,tint) in listOf("Revisited" to Color(0xff29ff82),"One angle" to Color(0xffffc22b),
+                        "Unclear" to Color(0xffb0bacc))) {
+                        Text("● "+label,color=tint,style=MaterialTheme.typography.labelSmall)
+                    }
+                }
+            } else if (showCoverage) {
                 val percent = stats.percent
                 if (percent == null) {
                     if (mode != ScanMode.SURFACE) Text("Photo matching · ${stats.lateralCm} cm sideways",style=MaterialTheme.typography.bodySmall)
@@ -354,7 +384,7 @@ private fun LiveStats(stats: CoverageStats, progress: GuideProgress, mode: ScanM
                     },style=MaterialTheme.typography.bodySmall)
                 } else {
                     val green = Color(0xff29ff82)
-                    Text("$percent% seen from multiple angles",style=MaterialTheme.typography.bodyMedium)
+                    Text("$percent% of depth dots revisited",style=MaterialTheme.typography.bodyMedium)
                     LinearProgressIndicator(progress={ percent/100f },modifier=Modifier.fillMaxWidth(),color=green)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                         for ((color,label) in listOf(green to "Multi-angle",Color(0xffffc22b) to "One angle",

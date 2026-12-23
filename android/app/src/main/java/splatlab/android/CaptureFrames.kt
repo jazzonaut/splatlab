@@ -121,14 +121,15 @@ internal fun originalPhoto(width: Int,height: Int,y: Raster,u: Raster,v: Raster)
 // ARCore raw depth is in texture coordinates. Sample the CPU image through
 // ARCore's crop mapping, never by stretching the entire YUV image.
 fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: BooleanArray? = null,
-                  preservePhoto: Boolean = false): Sample? = try {
+                  preservePhoto: Boolean = false, room: Boolean = false): Sample? = try {
     frame.acquireCameraImage().use { image ->
         if (selection != null && raw == null) return null
         if (!matchesCameraImage(image.timestamp, frame.androidCameraTimestamp, frame.timestamp)) return null
         val camera = frame.camera
         val k = camera.textureIntrinsics
         val (tw,th) = k.imageDimensions
-        val scale = maxOf(1, ((raw?.width ?: tw)+319)/320, ((raw?.height ?: th)+239)/240)
+        val scale = if (room) maxOf(1,((raw?.width ?: tw)+191)/192,((raw?.height ?: th)+143)/144)
+            else maxOf(1, ((raw?.width ?: tw)+319)/320, ((raw?.height ?: th)+239)/240)
         // Keep a registered grid, sampling YUV independently of the depth
         // resolution. Replicated depth cells add color detail, not range data.
         val detail = preservePhoto || (selection != null && raw != null && !raw.features && raw.simulatedColors == null)

@@ -6,7 +6,7 @@ import kotlin.math.*
 internal data class MobileView(val frame: Frame, val target: DoubleArray)
 internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String,
                                  val adaptive: Boolean, val fixedMse: Double, val omitted: List<Int> = emptyList(),
-                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false, val textured: Boolean = false)
+                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false, val textured: Boolean = false, val loopCorrected: Boolean = false)
 
 // Reduce rasterization cost while preserving pixel-center calibration.
 internal fun trainingView(sample: Sample, simulated: Boolean, original: Sample?): MobileView {
@@ -54,8 +54,9 @@ private class Seed {
 }
 
 // Merge the entire grid when full so later camera views still contribute.
-private class MobileGrid(cropped: Boolean = false) {
-    var size = if (cropped) .005 else .025
+private class MobileGrid(cropped: Boolean = false, room: Boolean = false) {
+    private val limit = if (room) SplatModel.LIMIT else 8192
+    var size = if (room) .06 else if (cropped) .005 else .025
     var cells = linkedMapOf<Voxel,Seed>()
 
     private fun cell(p: Vec): Seed {
@@ -131,7 +132,7 @@ private class MobileGrid(cropped: Boolean = false) {
             val color = sample.colors[i]
             fun channel(shift: Int) = ((color ushr shift) and 255)*mass/255
             cell(p).add(p*mass,mass,channel(16),channel(8),channel(0))
-            while (cells.size > 8192) {
+            while (cells.size > limit) {
                 val previous = cells
                 cells = linkedMapOf()
                 size *= 2
@@ -143,30 +144,40 @@ private class MobileGrid(cropped: Boolean = false) {
     }
 }
 
-/** Depth-weighted seeds, optional object cleanup and validation-selected refinement. */
-internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, passes: Int,
-                         preview: ((SplatModel) -> Unit)? = null, cleanup: Boolean = true, pick: PhotoPick? = null, progress: (Int) -> Unit): MobileResult {
-    val frames = source.frames
-    require(passes in 1..8)
-    require(frames.size in 4..32) { "Capture at least four views." }
-    require(frames.all { it.tracking == "TRACKING" && it.segment == 0 && it.imageSize.max() <= (if (it.objectCrop || it.fullColor) 480 else 320) && it.imageSize.min() <= 320 }) {
-        "Choose a single tracked scan."
-    }
-    val cropped = frames.first().objectCrop
-    require(frames.all { it.objectCrop == cropped })
-    var grid = MobileGrid(cropped)
-    val training = mutableListOf<MobileView>()
-    val validation = mutableListOf<MobileView>()
-    val seen = mutableSetOf<String>()
+internal fun mobileHoldout(frames: List<Frame>): Set<Int> {
     // Prefer RGB-only frames for validation when raw depth is intermittent.
     val count = max(1,frames.size/5)
     // Preserve consecutive baselines when there are no depth observations.
-    val holdout = if (frames.none { it.depth != null }) frames.indices.toList().takeLast(count).toSet()
+    return if (frames.none { it.depth != null }) frames.indices.toList().takeLast(count).toSet()
     else List(count) { i ->
         val range = i*frames.size/count until (i+1)*frames.size/count
         val middle = (range.first+range.last)/2
         range.minBy { abs(it-middle) + if (frames[it].depth == null) 0 else frames.size }
     }.toSet()
+}
+
+/** Depth-weighted seeds, optional object cleanup and validation-selected refinement. */
+internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, passes: Int,
+                         preview: ((SplatModel) -> Unit)? = null, cleanup: Boolean = true, pick: PhotoPick? = null, progress: (Int) -> Unit): MobileResult {
+    val frames = source.frames
+    require(passes in 1..8)
+    require(frames.size in 4..(if (source.isRoom) ROOM_FRAMES else 32)) { "Capture at least four views." }
+    require(frames.all { it.tracking == "TRACKING" && it.segment == 0 && it.imageSize.max() <= (if (it.objectCrop || it.fullColor) 480 else 320) && it.imageSize.min() <= 320 }) {
+        "Choose a single tracked scan."
+    }
+    val cropped = frames.first().objectCrop
+    require(frames.all { it.objectCrop == cropped })
+    var grid = MobileGrid(cropped,source.isRoom)
+    val training = mutableListOf<MobileView>()
+    val validation = mutableListOf<MobileView>()
+    val seen = mutableSetOf<String>()
+    // Fuse all non-validation depth, but bound render work across long walks.
+    val holdout = if (source.isRoom && frames.size > 40)
+        List(8) { (2*it+1)*frames.size/16 }.toSet() else mobileHoldout(frames)
+    val available = frames.indices.filterNot { it in holdout }
+    val colorViews = if (source.isRoom && available.size > 32)
+        List(32) { available[it*available.lastIndex/31] }.toSet() else available.toSet()
+    val correction = roomCorrection(source,holdout) { progress(0) }
     val objectMode = (source as? ScanDirectory)?.manifest?.mode in listOf("Partial object","Full object","Object")
     if (cleanup && !simulated && (objectMode || cropped) && frames.all { it.objectCount <= 1 }) {
         fitPhotoObject(source,pick,holdout,file,passes,preview,progress)?.let { return it }
@@ -177,21 +188,21 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     } else null
     for (index in frames.indices) {
         progress(0)
-        val sample = if (fit == null) source.read(index) else fit.samples[index] ?: continue
+        val sample = if (fit == null) source.read(index).corrected(correction,index,frames.lastIndex) else fit.samples[index] ?: continue
         // Train colors only on foreground. Score against all observed pixels,
         // including the background that should be transparent after cleanup.
         val observed = if (fit == null) null else if (index in holdout) fit.originals[index] else sample
-        val view = trainingView(sample,simulated,observed)
         if (index in holdout) {
-            validation.add(view)
+            validation.add(trainingView(sample,simulated,observed))
         } else {
-            training.add(view)
+            if (index in colorViews) training.add(trainingView(sample,simulated,observed))
             val depth = sample.frame.depth
             if (depth != null && seen.add(depth.timestampNs)) grid.add(sample)
         }
     }
     require(!cropped || grid.cells.size >= 32) { "Too few points in the box. Reposition it or improve lighting and try again." }
     val geometry = when {
+        simulated && source.isRoom -> SimulatedRoom.SOURCE
         simulated -> SimulatedDepth.SOURCE
         grid.cells.size < 32 -> {
             grid.cells.clear()
@@ -394,11 +405,11 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     }
     val omitted = if (fit == null) emptyList() else frames.indices.filterNot { it in fit.samples }.map { frames[it].frameId }
     return MobileResult(grid.cells.size,fixedPass,initial,best,geometry,adaptive && !textured,fixedMse,omitted,
-        fit?.aligned ?: 0,fit != null,adjusted,silhouette,textured)
+        fit?.aligned ?: 0,fit != null,adjusted,silhouette,textured,loopCorrected=correction != null)
 }
 
 /** Single-worker preview. Inputs are append-only snapshots taken on the capture thread. */
-internal class LiveReconstruction {
+internal class LiveReconstruction(private val room: Boolean = false) {
     private lateinit var grid: MobileGrid
     private val seen = mutableSetOf<Long>()
     private var processed = 0
@@ -406,10 +417,10 @@ internal class LiveReconstruction {
     private var last: SplatModel? = null
 
     fun update(samples: List<Sample>, checkActive: () -> Unit): SplatModel? {
-        require(samples.size in processed..32)
+        require(samples.size in processed..(if (room) ROOM_FRAMES else 32))
         if (samples.isEmpty()) return null
         val cropped = samples.first().frame.objectCrop
-        if (processed == 0) grid = MobileGrid(cropped)
+        if (processed == 0) grid = MobileGrid(cropped,room)
         var changed = false
         while (processed < samples.size) {
             checkActive()

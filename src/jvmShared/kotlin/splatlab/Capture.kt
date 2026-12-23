@@ -21,11 +21,26 @@ class Recording(val mode: String, val simulated: Boolean = false) : FrameSource 
         Replay(this).also { it.seek(frames.size) }
     }
     val replay by pointCloud
-    val full get() = frames.size >= 32
+    override val isRoom = mode == ScanMode.ROOM.title
+    val limit = ScanMode.from(mode).frameLimit
+    val full get() = frames.size >= limit
     var gaps = 0
 
+    // Do not connect a lost or implausibly fast room pose to the last wall.
+    // Wait for tracking to return near the last accepted camera position.
+    fun roomPoseAllowed(time: Long, pose: Pose): Boolean {
+        if (!isRoom) return true
+        val p = pose.center
+        if (simulated && (abs(p.x) > 2.3 || p.y !in -1.25..1.15 || abs(p.z) > 2.8)) return false
+        val last = frames.lastOrNull() ?: return true
+        val delta = p-last.scanFromCameraGL.center
+        val seconds = ((time-last.timestampNs.toLong())/1e9).coerceIn(0.0,1.0)
+        val limit = .15+1.5*seconds
+        return delta.x*delta.x+delta.y*delta.y+delta.z*delta.z <= limit*limit
+    }
+
     fun accepts(time: Long, pose: Pose): Boolean {
-        if (full) return false
+        if (full || !roomPoseAllowed(time,pose)) return false
         val last = frames.lastOrNull() ?: return true
         if (time - last.timestampNs.toLong() < 400_000_000L) return false
         val delta = last.scanFromCameraGL.center - pose.center
@@ -90,7 +105,7 @@ internal fun writeCaptureContents(stage: File, id: String, source: FrameSource, 
     stage.resolve("capture/frames.jsonl").writeText(source.frames.joinToString("\n") { Json.encodeToString(it) })
     val simulation = (source as? Recording)?.simulated == true
     val manifest = Manifest(1,id,source.frames.size,"m","sRGB",mode,gaps,
-        if (simulation) SimulatedDepth.SOURCE else null)
+        if (!simulation) null else if (source.isRoom) SimulatedRoom.SOURCE else SimulatedDepth.SOURCE)
     stage.resolve("manifest.json").writeText(Json.encodeToString(manifest))
 }
 
@@ -120,7 +135,8 @@ fun writeDataset(folder: File, output: OutputStream) {
         text("sparse/0/images.txt",images.toString())
         text("sparse/0/points3D.txt","# Pose-only export. No tracks.\n")
         val metadata = Json.decodeFromString<Manifest>(folder.resolve("manifest.json").readText())
-        val note = if (metadata.depthSource == SimulatedDepth.SOURCE)
+        val note = if (metadata.depthSource == SimulatedRoom.SOURCE) "Synthetic room geometry and color.\n"
+            else if (metadata.depthSource == SimulatedDepth.SOURCE)
             "Simulated depth and composited RGB. Only the virtual spheres have depth.\n" else ""
         val originals = if (folder.resolve("capture/originals").isDirectory)
             "Original camera JPEGs (uncropped, including background): capture/originals. Use capture/rgb for registered poses.\n" else ""

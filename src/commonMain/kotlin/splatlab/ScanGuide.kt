@@ -6,7 +6,10 @@ enum class ScanMode(val title: String, val description: String) {
     SURFACE("Surface", "Slide across a wall, artwork or tabletop."),
     PARTIAL("Partial object", "Sweep around the visible side of a subject."),
     FULL("Full object", "Circle a stationary subject, then vary your height."),
+    ROOM("Room", "Walk around a room and map walls and furniture."),
     FREE("Free", "Explore a scene with overlapping views.");
+
+    val frameLimit get() = if (this == ROOM) ROOM_FRAMES else 32
 
     companion object {
         fun from(name: String) = entries.find { it.title == name } ?: if (name == "Object") PARTIAL else FREE
@@ -28,13 +31,21 @@ internal data class ViewDirection(val heading: Double, val elevation: Double) {
     }
 }
 
-internal data class GuideProgress(val sectors: Int = 0, val angle: Int = 0, val extra: Int = 0) {
+internal data class GuideProgress(val sectors: Int = 0, val angle: Int = 0, val extra: Int = 0, val current: Int = -1,
+                                  val room: RoomMap? = null) {
     val directions get() = sectors.countOneBits()
 }
 
 /** Direction and movement are measured separately from depth coverage. Only
  * commit a direction when the RGB image was actually saved. */
 internal class ScanGuide(val mode: ScanMode) {
+    private val survey = if (mode == ScanMode.ROOM) RoomSurvey() else null
+    fun mapRoom(pose: Pose, sample: Sample? = null) {
+        val map = survey ?: return
+        if (sample != null) map.add(sample)
+        progress = progress.copy(room=map.at(pose))
+    }
+
     private val views = mutableListOf<ViewDirection>()
     private var start: Double? = null
     private var elevated = 0
@@ -45,6 +56,10 @@ internal class ScanGuide(val mode: ScanMode) {
     private fun sector(view: ViewDirection): Int {
         val delta = view.heading - (start ?: view.heading)
         return (((delta + 360) % 360)*SECTORS/360).roundToInt() % SECTORS
+    }
+
+    fun facing(view: ViewDirection) {
+        if (mode == ScanMode.FULL && start != null) progress = progress.copy(current=sector(view))
     }
 
     private fun angle(a: ViewDirection, b: ViewDirection): Double {
@@ -61,6 +76,7 @@ internal class ScanGuide(val mode: ScanMode) {
         if (last == null) return true
         val d = pose.center-last.center
         val distance = sqrt(d.x*d.x+d.y*d.y+d.z*d.z)
+        if (mode == ScanMode.ROOM) return distance >= .18 || angle(views.last(),view) >= 14
         if (distance < .03) return false
         return when (mode) {
             ScanMode.SURFACE -> {
@@ -74,7 +90,7 @@ internal class ScanGuide(val mode: ScanMode) {
                 progress.sectors and (1 shl i) == 0 ||
                     (elevated and (1 shl (i/3)) == 0 && abs(elevations[i]-view.elevation) >= 12)
             }
-            ScanMode.FREE -> true
+            ScanMode.FREE, ScanMode.ROOM -> true
         }
     }
 
@@ -85,11 +101,12 @@ internal class ScanGuide(val mode: ScanMode) {
         if (progress.sectors and bit == 0) elevations[i] = view.elevation
         else if (abs(elevations[i]-view.elevation) >= 12) elevated = elevated or (1 shl (i/3))
         val separation = views.maxOfOrNull { angle(it,view) } ?: 0.0
-        progress = GuideProgress(progress.sectors or bit,max(progress.angle,separation.roundToInt()),elevated.countOneBits())
+        progress = GuideProgress(progress.sectors or bit,max(progress.angle,separation.roundToInt()),elevated.countOneBits(),i)
         views.add(view)
     }
 
     fun hint(stats: CoverageStats, view: ViewDirection, amber: Boolean): String = when {
+        mode == ScanMode.ROOM -> progress.room?.hint() ?: "Walk slowly along a wall"
         mode == ScanMode.FULL && !view.levelEnough -> "Aim toward the side of the object to start or continue the ring."
         mode == ScanMode.FULL && progress.directions == SECTORS ->
             if (progress.extra == 0) "Ring filled. Save or move higher and tilt down."

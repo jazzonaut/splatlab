@@ -30,6 +30,18 @@ class ObjectRefinementTest {
             scan.append(sample.copy(frame=sample.frame.copy(scanFromCameraGL=pose,fullColor=true),
                 mm=IntArray(sample.mm.size),confidence=ByteArray(sample.mm.size)))
         }
+        val builder = LivePhotoDraft()
+        assertNull(builder.update(List(4,scan::read)) {})
+        val draft = assertNotNull(builder.update(List(14,scan::read)) {})
+        assertEquals(14,draft.frames)
+        assertTrue(draft.confirmed in 1..draft.visible)
+        assertTrue(draft.visible < draft.cells)
+        assertEquals(draft.cells,draft.coverage.count)
+        assertTrue(draft.color.data.all { it.isFinite() })
+        assertTrue(draft.advice(ScanMode.FULL,GuideProgress()).contains("ring"))
+        val jumped = assertNotNull(builder.update(List(15,scan::read)) {})
+        assertFalse(jumped.latestMatched)
+        assertTrue(jumped.advice(ScanMode.PARTIAL,GuideProgress()).contains("Recenter"))
         val model = Files.createTempFile("photo-fit",".ply").toFile()
         try {
             val fit = trainMobile(scan,false,model,1,pick=PhotoPick(1,.6,.5)) {}

@@ -90,7 +90,7 @@ internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, set
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("New scan",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                        Text("Capture one side or the whole object.",Modifier.padding(top=6.dp),color=muted,style=MaterialTheme.typography.bodyMedium)
+                        Text("Capture an object, surface or room.",Modifier.padding(top=6.dp),color=muted,style=MaterialTheme.typography.bodyMedium)
                     }
                     Orbit()
                 }
@@ -225,6 +225,15 @@ private fun ModePicker(select: (ScanMode) -> Unit) {
                                     val sweep = if (mode == ScanMode.FULL) 360f else 150f
                                     drawArc(gold,15f,sweep,false,Offset(4f,4f),androidx.compose.ui.geometry.Size(38f,38f),style=Stroke(2f))
                                     drawCircle(gold,3.5f,Offset(41.35f,27.92f))
+                                }
+                                ScanMode.ROOM -> {
+                                    val walls = Path().apply {
+                                        moveTo(18f,39f); lineTo(5f,39f); lineTo(5f,7f); lineTo(40f,7f)
+                                        lineTo(40f,39f); lineTo(28f,39f); lineTo(28f,28f)
+                                        moveTo(28f,7f); lineTo(28f,17f); lineTo(40f,17f)
+                                    }
+                                    drawPath(walls,mint,style=Stroke(2.5f))
+                                    drawCircle(gold,3.8f,Offset(17f,23f))
                                 }
                                 ScanMode.FREE -> {
                                     val line = Path().apply { moveTo(5f,32f); cubicTo(13f,-15f,31f,61f,41f,12f) }

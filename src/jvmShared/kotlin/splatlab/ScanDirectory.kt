@@ -23,6 +23,8 @@ open class ScanDirectory(directory: File, private val decode: (File, Int, Int) -
     }
     private val json = Json { ignoreUnknownKeys = true }
     val manifest = json.decodeFromString<Manifest>(input("manifest.json").readText())
+    override val isRoom = manifest.mode == ScanMode.ROOM.title
+    val simulatedDepth get() = manifest.depthSource == SimulatedDepth.SOURCE || manifest.depthSource == SimulatedRoom.SOURCE
     private val cameras = json.decodeFromString<Map<String,Calibration>>(input("capture/cameras.json").readText())
     override val frames = input("capture/frames.jsonl").readLines().mapIndexed { i,line ->
         try {
@@ -47,6 +49,10 @@ open class ScanDirectory(directory: File, private val decode: (File, Int, Int) -
                 } != false
             require(valid) { "Invalid order, timestamp or calibration at frame ${f.frameId}" }
         }
+    }
+
+    internal fun copyPhoto(index: Int,output: java.io.OutputStream) {
+        input(frames[index].rgb).inputStream().use { it.copyTo(output) }
     }
 
     override fun read(index: Int): Sample {

@@ -57,6 +57,7 @@ data class Point(val position: Vec, val rgb: Int)
 data class Stats(val accepted: Int, val meanConfidence: Int)
 
 interface FrameSource {
+    val isRoom: Boolean get() = false
     val frames: List<Frame>
     fun read(index: Int): Sample
 }
@@ -103,7 +104,7 @@ class Replay(val source: FrameSource, private val maxPoints: Int = 150_000) {
                 count++
                 total += quality
                 val p = f.intrinsicsPx.unproject(i % width, i / width, sample.mm[i]/1000.0, f.scanFromCameraGL)
-                val resolution = if (f.objectCrop) 250 else 100
+                val resolution = if (source.isRoom) 20 else if (f.objectCrop) 250 else 100
                 val cell = Cell((p.x*resolution).roundToInt(), (p.y*resolution).roundToInt(), (p.z*resolution).roundToInt())
                 if (cells.size < maxPoints) cells.getOrPut(cell) { Point(p, sample.colors[i]) }
             }

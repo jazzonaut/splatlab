@@ -1,6 +1,8 @@
 package splatlab.android
 
 import android.net.Uri
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.dp
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -11,6 +13,33 @@ import org.junit.Test
 
 class SplatViewerTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test fun liveDraftSwitchesToCoverageAndBack() {
+        val folder = ui.activity.cacheDir.resolve("object-fixture")
+        org.junit.Assume.assumeTrue(folder.resolve("manifest.json").isFile)
+        val scan = readScan(folder)
+        val samples = scan.frames.indices.map(scan::read)
+        val live = splatlab.LivePhotoDraft()
+        val draft = (5..samples.size).mapNotNull { n -> live.update(samples.take(n)) {} }
+            .lastOrNull { it.latestMatched } ?: error("No photo draft for fixture")
+        val mode = splatlab.ScanMode.from(scan.manifest.mode)
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                androidx.compose.material3.MaterialTheme(colorScheme=labColors) {
+                    androidx.compose.foundation.layout.Column {
+                        DraftCard(draft.color,draft,"",androidx.compose.ui.Modifier.width(190.dp))
+                        LiveStats(splatlab.CoverageStats(draft.frames,0,0,0,0),splatlab.GuideProgress(),
+                            mode,draft,true,androidx.compose.ui.Modifier)
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("Gaps").performClick()
+        ui.onNodeWithText("visible area revisited",substring=true).assertIsDisplayed()
+        ui.onNodeWithContentDescription("3D preview, drag to orbit and pinch to zoom")
+            .performTouchInput { swipeLeft() }
+        ui.onNodeWithText("Draft").performClick()
+    }
 
     @Test fun pinchAndReset() {
         val file = ui.activity.cacheDir.resolve("viewer-test.ply")

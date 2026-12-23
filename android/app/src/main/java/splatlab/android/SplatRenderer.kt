@@ -9,7 +9,8 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.*
 import splatlab.SplatModel
 
-internal data class Orbit(val yaw: Float = 0f, val pitch: Float = 0f, val zoom: Float = 1f)
+internal data class Orbit(val yaw: Float = 0f, val pitch: Float = 0f, val zoom: Float = 1f,
+                          val eye: splatlab.Vec? = null)
 
 internal class SplatRenderer(model: SplatModel, private val failed: () -> Unit) : GLSurfaceView.Renderer {
     @Volatile var model = model
@@ -86,12 +87,15 @@ internal class SplatRenderer(model: SplatModel, private val failed: () -> Unit) 
         buffer.flip()
         glBufferData(GL_ARRAY_BUFFER,data.size*4,buffer,GL_STREAM_DRAW)
         fun uniform(name: String) = glGetUniformLocation(program,name)
-        glUniform3fv(uniform("center"),1,model.center,0)
+        val eye = camera.eye
+        if (eye == null) glUniform3fv(uniform("center"),1,model.center,0)
+        else glUniform3f(uniform("center"),eye.x.toFloat(),eye.y.toFloat(),eye.z.toFloat())
+        glUniform1f(uniform("lensZoom"),if (eye == null) 1f else camera.zoom*.77f)
         glUniform3fv(uniform("back"),1,back,0)
         glUniform3f(uniform("rightDir"),cy,0f,-sy)
         glUniform3f(uniform("upDir"),-sy*sp,cp,-cy*sp)
         glUniform2f(uniform("viewport"),width.toFloat(),height.toFloat())
-        glUniform1f(uniform("distanceToCenter"),model.radius*3.4f/camera.zoom)
+        glUniform1f(uniform("distanceToCenter"),if (eye != null) 0f else model.radius*3.4f/camera.zoom)
         glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,model.count)
         if (glGetError() != GL_NO_ERROR) {
             program = 0
@@ -108,18 +112,18 @@ layout(location=3) in vec3 axisZ;
 layout(location=4) in vec4 color;
 uniform vec3 center, rightDir, upDir, back;
 uniform vec2 viewport;
-uniform float distanceToCenter;
+uniform float distanceToCenter, lensZoom;
 out vec2 uv;
 out vec4 tint;
 void main() {
     vec3 p = position - center;
     float depth = distanceToCenter - dot(p,back);
-    if (depth < distanceToCenter * 0.02) {
+    if (depth < (distanceToCenter == 0.0 ? 0.12 : distanceToCenter * 0.02)) {
         gl_Position = vec4(2.,2.,0.,1.);
         return;
     }
     vec2 ray = vec2(dot(p,rightDir),dot(p,upDir)) / depth;
-    float focal = 1.13 * min(viewport.x,viewport.y);
+    float focal = lensZoom * 1.13 * min(viewport.x,viewport.y);
     // Project the three scaled axes through the perspective Jacobian.
     mat3 axes = mat3(axisX,axisY,axisZ);
     vec3 x = ((rightDir + ray.x*back) * axes) * (focal/depth);

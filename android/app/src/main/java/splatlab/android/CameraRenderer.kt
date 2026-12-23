@@ -33,14 +33,16 @@ internal class CameraRenderer(
     val session: Session, private val depthMode: Config.DepthMode, val recording: Recording,
     private val rotation: () -> Int, val picker: ObjectPicker, private val report: (String,CoverageStats,GuideProgress) -> Unit
 ) : GLSurfaceView.Renderer {
+    val isRoom = recording.isRoom
     val depth = depthMode != Config.DepthMode.DISABLED
     private val guide = ScanGuide(ScanMode.from(recording.mode))
-    private val coverage = ScanCoverage()
+    private val coverage = if (isRoom) ScanCoverage(3200) else ScanCoverage()
     private var stats = coverage.stats(0)
     private var dots: CoverageRenderer? = null
     @Volatile var showCoverage = true
     private fun status(text: String) = report(text,stats,guide.progress)
     @Volatile var previewSink: ((List<splatlab.Sample>) -> Unit)? = null
+    @Volatile var photoDraftFrames = 0
     private var sent = 0
     private var previousSink: ((List<splatlab.Sample>) -> Unit)? = null
     @Volatile var running = false
@@ -59,7 +61,8 @@ internal class CameraRenderer(
     private var uploadedMode = -1
     private var anchor: Anchor? = null
     private var lost = false
-    private var failed = false
+    @Volatile var failed = false
+        private set
     private val quality = splatlab.CaptureQuality()
     private var lastCheck = 0L
     private var exposureCheck = 0L
@@ -208,6 +211,10 @@ internal class CameraRenderer(
             glEnableVertexAttribArray(loc)
         }
         glDrawArrays(GL_TRIANGLE_STRIP,0,4)
+        // The coverage pass draws thousands of vertices. An enabled quad
+        // attribute can make the emulator read past its four-element buffer.
+        glDisableVertexAttribArray(glGetAttribLocation(program,"position"))
+        glDisableVertexAttribArray(glGetAttribLocation(program,"tex"))
         if (showCoverage && overlay == 0 && !lost && coverage.points.isNotEmpty()) {
             anchor?.let { dots?.draw(coverage,frame.camera,it,raw,minOf(width,height)) }
         }
@@ -261,21 +268,29 @@ internal class CameraRenderer(
             }
             lost = false
             val view = ViewDirection.fromCameraZ(camera.pose.zAxis)
+            guide.facing(view)
             if (!recording.simulated) {
                 val measured = if (depth) readDepth(frame,depthMode == Config.DepthMode.AUTOMATIC,picker.active) else null
                 rendered = measured ?: trackingDepth(frame)
             }
             var missed = false
             var rejection: String? = null
-            if (picker.active || recording.simulated || (running && !recording.full)) {
-                val origin = anchor ?: session.createAnchor(camera.pose).also { anchor = it }
+            if (isRoom || picker.active || recording.simulated || (running && !recording.full)) {
+                val origin = anchor ?: session.createAnchor(if (isRoom) Pose.makeTranslation(camera.pose.translation) else camera.pose).also { anchor = it }
                 val relative = origin.pose.inverse().compose(camera.pose)
                 val pose = ScanPose(relative.rotationQuaternion.map { it.toDouble() },
                     relative.translation.map { it.toDouble() })
+                if (!recording.roomPoseAllowed(frame.timestamp,pose)) {
+                    draw(frame,null)
+                    status("Position jumped · Return near the last view or save this section")
+                    return
+                }
                 if (recording.simulated) {
-                    SimulatedDepth.render(textureLens(camera,scene.width,scene.height),pose,scene)
+                    if (isRoom) splatlab.SimulatedRoom.render(textureLens(camera,scene.width,scene.height),pose,scene)
+                    else SimulatedDepth.render(textureLens(camera,scene.width,scene.height),pose,scene)
                     rendered = Raw(scene.width,scene.height,frame.timestamp,scene.mm,scene.confidence,scene.colors)
                 }
+                guide.mapRoom(pose)
                 if (picker.active) picker.update(frame,origin,pose,rendered,session,recording.frames.isNotEmpty())
                 if (picker.boxes.isNotEmpty()) rendered?.let { raw ->
                     selection.update(picker.boxes,pose,textureLens(camera,raw.width,raw.height),
@@ -285,13 +300,14 @@ internal class CameraRenderer(
                     guide.wants(recording.frames.lastOrNull()?.scanFromCameraGL,pose,view)) {
                     val capture = captureSample(frame,pose,recording.frames.size+1,rendered,
                         if (picker.boxes.isEmpty()) null else selection.kept,
-                        preservePhoto = !recording.simulated && guide.mode in listOf(ScanMode.PARTIAL,ScanMode.FULL))
+                        room = isRoom, preservePhoto = !recording.simulated && guide.mode in listOf(ScanMode.PARTIAL,ScanMode.FULL))
                     val selected = capture?.keepObjects(picker.boxes)
                     missed = selected == null && picker.boxes.isNotEmpty()
                     if (!recording.simulated && selected?.frame?.objectCrop == true) rejection = quality.check(selected)
                     if (selected != null && rejection == null) {
                         recording.append(selected)
                         guide.captured(view)
+                        guide.mapRoom(pose,selected)
                         coverage.add(selected)
                         stats = coverage.stats(coverage.points.size)
                     }
@@ -306,9 +322,13 @@ internal class CameraRenderer(
                 recording.full -> "Frame limit reached · Save scan"
                 !running -> "Tracking ready · ${guide.mode.title}"
                 showCoverage && overlay == 0 && stats.samples > 0 && dots == null -> "Dot display unavailable on this device"
+                photoDraftFrames == stats.frames && stats.frames > 0 -> "Drag the draft to check other sides"
+                previewSink != null && guide.mode == ScanMode.PARTIAL && !recording.simulated ->
+                    "Keep overlapping views in a steady arc"
                 else -> guide.hint(stats,view,showCoverage && overlay == 0 && stats.amber > 0 && stats.multiple*2 < stats.samples)
             }
             val source = when {
+                recording.simulated && isRoom -> "Simulated room"
                 recording.simulated -> "Simulated depth"
                 picker.active && picker.distanceCm in 1..29 -> "About ${picker.distanceCm} cm · Step back for steadier depth"
                 slowExposure && suggestTorch -> "Slow exposure · Try the torch or more light"

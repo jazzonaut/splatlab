@@ -35,6 +35,8 @@ class ScanGuideTest {
         assertFalse(guide.wants(pose(),pose(.2),view(-179)))
         assertFalse(guide.wants(pose(),pose(),view(-155)))
         assertTrue(guide.wants(pose(),pose(.1),view(-165)))
+        guide.facing(view(-165))
+        assertEquals(1,guide.progress.current)
         assertEquals(1,guide.progress.directions)
     }
 

@@ -4,9 +4,9 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-fun writePly(output: OutputStream, points: Collection<Point>, simulated: Boolean = false) {
+fun writePly(output: OutputStream, points: Collection<Point>, simulated: Boolean = false, room: Boolean = false) {
     output.buffered().use { out ->
-        val source = if (simulated) "comment depth_source ${SimulatedDepth.SOURCE}\n" else ""
+        val source = if (simulated) "comment depth_source ${if (room) SimulatedRoom.SOURCE else SimulatedDepth.SOURCE}\n" else ""
         out.write("""ply
 format binary_little_endian 1.0
 ${source}element vertex ${points.size}

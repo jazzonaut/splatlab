@@ -144,8 +144,42 @@ private fun triangulate(views: List<Outline>): Vec? {
 
 private const val PHOTO_SOURCE = "photo-silhouettes"
 
-internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>, file: File,
-                            passes: Int, preview: ((SplatModel) -> Unit)?, progress: (Int) -> Unit): MobileResult? {
+private data class Shell(val model: GaussianBaseline, val views: List<Outline>,
+                         val validation: Collection<Outline>, val draft: PhotoDraft?)
+
+internal data class PhotoDraft(val color: SplatModel, val coverage: SplatModel,
+                              val frames: Int, val matched: Int, val visible: Int,
+                              val confirmed: Int, val cells: Int, val spread: Int, val latestMatched: Boolean) {
+    val percent get() = 100*confirmed/max(1,visible)
+    fun advice(mode: ScanMode, progress: GuideProgress): String = when {
+        frames >= 32 -> "Frame limit · Save scan"
+        !latestMatched -> "Last view missed · Recenter the subject"
+        mode == ScanMode.FULL && progress.directions < SECTORS -> "Circle toward gaps in the ring"
+        mode == ScanMode.FULL && progress.extra < 2 -> "Raise the camera and angle down"
+        mode == ScanMode.FULL && confirmed*100 < cells*62 -> "Orbit the draft · Revisit gray sides"
+        matched < 8 || spread < 55 -> "Step sideways in a wider arc"
+        percent < 60 -> "Revisit amber from a new angle"
+        mode == ScanMode.FULL -> "Good orbit · Check gaps, then save"
+        else -> "Good for this side · Save if it looks right"
+    }
+}
+
+/** Conflated camera snapshots are append-only for the lifetime of a recording.
+ * Cache outlines so only new photos need segmentation on each update. */
+internal class LivePhotoDraft {
+    private val cache = mutableMapOf<Int,Outline?>()
+    fun update(samples: List<Sample>, checkActive: () -> Unit): PhotoDraft? {
+        if (samples.size < 5 || samples.any { it.frame.objectCount > 1 }) return null
+        val source = object : FrameSource {
+            override val frames = samples.map { it.frame }
+            override fun read(index: Int) = samples[index]
+        }
+        return buildShell(source,null,mobileHoldout(source.frames),cache) { checkActive() }?.draft
+    }
+}
+
+private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
+                       cache: MutableMap<Int,Outline?>?, progress: (Int) -> Unit): Shell? {
     val preferred = pick?.let {
         val s = source.read(source.frames.indexOfFirst { f -> f.frameId == it.frameId })
         val (w,h) = s.frame.imageSize
@@ -154,7 +188,9 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
     }
     val outlines = source.frames.indices.mapNotNull { i ->
         progress(-2)
-        outline(source.read(i),pick,preferred)?.let { i to it }
+        val region = if (cache != null && cache.containsKey(i)) cache[i]
+            else outline(source.read(i),pick,preferred).also { cache?.put(i,it) }
+        region?.let { i to it }
     }.toMap()
     val training = outlines.filterKeys { it !in holdout }.values.toList()
     val center = triangulate(training) ?: return null
@@ -170,11 +206,12 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
     if (pick != null && outlines.values.none { it.f.frameId == pick.frameId && accepts(it) }) return null
 
     // Carve a bounded visual hull. Missing pixels in legacy crops are unknown.
-    val side = 64
+    val side = if (cache == null) 64 else 36
+    val middle = (side-1)*.5
     val plane = side*side
     val step = radius*2.7/side
     val volume = BooleanArray(side*plane)
-    fun point(i: Int) = center+Vec(i%side-31.5,i/side%side-31.5,i/plane-31.5)*step
+    fun point(i: Int) = center+Vec(i%side-middle,i/side%side-middle,i/plane-middle)*step
     for (i in volume.indices) {
         if (i%plane == 0) progress(-2)
         val p = point(i)
@@ -191,22 +228,45 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
     }
     val positions = ArrayList<Vec>()
     val colors = ArrayList<Vec>()
+    val mapPoints = ArrayList<Vec>()
+    val mapColors = ArrayList<Vec>()
+    var visible = 0
+    var confirmed = 0
     val adjacent = intArrayOf(-1,1,-side,side,-plane,plane)
     for (i in volume.indices) {
         if (!volume[i] || adjacent.count { volume[i+it] } !in 2..5) continue
         val p = point(i)
         val normal = (p-center).unitPhoto()
+        var first: Vec? = null
+        var multiple = false
         var weight = 0.0
         var color = Vec(0.0,0.0,0.0)
         for (view in views) {
             val j = view.pixel(p)
             if (j < 0 || !view.mask[j] || view.f.objectCrop && !view.f.fullColor && view.sample.mm[j] == 0) continue
-            val incidence = (view.origin-p).unitPhoto().dotPhoto(normal)
+            val direction = (view.origin-p).unitPhoto()
+            val incidence = direction.dotPhoto(normal)
+            // Exclude grazing views. Require two actual camera rays at least
+            // 12 degrees apart before marking a patch well supported.
+            if (cache != null && incidence >= .35) {
+                if (first == null) first = direction
+                else if (first.dotPhoto(direction) <= .9781476) multiple = true
+            }
             if (incidence < .12) continue
             val w = incidence.pow(8)*if (view.clipped) .35 else 1.0
             val c = view.sample.colors[j]
             color += Vec((c shr 16 and 255).toDouble(),(c shr 8 and 255).toDouble(),(c and 255).toDouble())*w
             weight += w
+        }
+        if (cache != null) {
+            mapPoints.add(p)
+            if (first != null) visible++
+            if (multiple) confirmed++
+            mapColors.add(when {
+                multiple -> Vec(.12,.95,.58)
+                first != null -> Vec(1.0,.72,.10)
+                else -> Vec(.34,.39,.46)
+            })
         }
         if (weight < .000001) continue
         positions.add(p)
@@ -215,6 +275,21 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
     if (positions.size !in 128..8192) return null
     val model = GaussianBaseline(positions,step*.76,PHOTO_SOURCE)
     colors.forEachIndexed { i,c -> model.initialize(i,c.x,c.y,c.z) }
+    if (cache == null) return Shell(model,views,validation,null)
+    val map = GaussianBaseline(mapPoints,step*.76,PHOTO_SOURCE)
+    mapColors.forEachIndexed { i,c -> map.initialize(i,c.x,c.y,c.z) }
+    val matched = views+validation
+    val spread = views.maxOf { a -> views.maxOf { b ->
+        acos(a.ray.dotPhoto(b.ray).coerceIn(-1.0,1.0))*180/PI
+    } }.roundToInt()
+    val draft = PhotoDraft(model.snapshot(),map.snapshot(),source.frames.size,matched.size,
+        visible,confirmed,mapPoints.size,spread,matched.any { it.f.frameId == source.frames.last().frameId })
+    return Shell(model,views,validation,draft)
+}
+
+internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>, file: File,
+                            passes: Int, preview: ((SplatModel) -> Unit)?, progress: (Int) -> Unit): MobileResult? {
+    val (model,views,validation) = buildShell(source,pick,holdout,null,progress) ?: return null
     fun target(v: Outline): MobileView {
         val s = v.sample
         val pixels = IntArray(s.colors.size) { i -> if (v.mask[i]) s.colors[i] else 0 }
@@ -257,6 +332,6 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
         }
     }
     val used = (views+validation).map { it.f.frameId }.toSet()
-    return MobileResult(positions.size,winner,initial,best,PHOTO_SOURCE,false,initial,
+    return MobileResult(model.centers.size,winner,initial,best,PHOTO_SOURCE,false,initial,
         source.frames.map { it.frameId }.filterNot { it in used },segmented=true,silhouette=true)
 }

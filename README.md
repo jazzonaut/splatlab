@@ -43,16 +43,29 @@ Open `runs/train-<timestamp>/` and compare the **initial**, **trained** and **ta
 
 ## Guided capture
 
-Tap **Choose scan mode**. The mode stays with the saved scan and appears when you reopen it. Each mode waits at least 0.4 seconds between recorded images and allows up to 32. Save at any time after the first frame. Reconstruction needs at least four overlapping tracked views.
+Tap **Choose scan mode**. The mode stays with the saved scan and appears when you reopen it. Each mode waits at least 0.4 seconds between recorded images and allows up to 32, or 128 in Room mode. Save at any time after the first frame. Reconstruction needs at least four overlapping tracked views.
 
 | Mode | Movement | Live guide |
 | --- | --- | --- |
 | Surface | Keep the phone parallel to a wall, tabletop or artwork. Sweep in overlapping rows. | Distance across the starting plane. Move at least 3 cm across the current camera plane between shots. |
 | Partial object | Walk a short arc with the subject centered. Stop when you have the side you need. | Largest angle between captured viewing directions. Move at least 6 cm or move 3 cm and change direction by 5°. |
 | Full object | Start facing the side, circle the subject and keep it centered. Move higher or lower for tilted views. | Each ring segment represents a 15° range of camera headings. The first shot sets the start. Walk in either direction. |
+| Room | Walk the perimeter, looking at nearby surfaces and corners. | Top-down coverage map, 12 heading marks, upper and lower view counts and return guidance. |
 | Free | Explore with overlapping views. | Original movement thresholds and coverage feedback. |
 
 Full object accepts one frame per direction plus up to eight extra frames at a different tilt (at least 12° change from a recorded direction, one per 45° sector). Move at least 3 cm between shots and point within 75° of horizontal. The ring measures camera headings. It cannot verify that the subject stayed centered or that all surfaces were captured. Check the coverage dots for gaps. There is no ring requirement for saving.
+
+## Scan a room
+
+Choose **Room**, start facing a textured wall and tap **Record**. Walk a clear path with overlapping views. The app accepts another view after at least 0.4 seconds and either 18 cm of travel or a 14° change of aim. Start with a level pass. Fill the missing heading marks, then tilt up toward corners and down toward the floor. Return to the start facing the same way. Keep one room per scan for best results.
+
+The map projects observed depth near camera height onto a 10 cm grid. The white dot marks the start, the arrow marks the camera, and the blue line traces recorded positions. Amber turns green after observing a cell from positions at least 25 cm apart. The ring shows recorded headings. Empty areas may lack observations. Pause to enlarge the map or switch to **3D preview**. Use these estimates for capture guidance only.
+
+Save, reopen the scan and tap **Reconstruct**. The CPU trainer can use up to 16,384 splats. It fuses depth across the walk, reserving validation frames and sampling up to 32 views for color fitting. When several return views agree, it can distribute a small translation correction along the path. Large tracking errors and rotation drift can still cause doubled walls. **View reconstruction** opens inside the room. Drag to look around and slide between recorded viewpoints. Toggle **Inside room** to orbit outside.
+
+**Export textured mesh ZIP** uses connected depth patches and includes the camera images used as textures. Extract the archive and open room.obj alongside room.mtl and the PNGs. Thin features, glass and sparse depth can leave holes or overlap. RGB-only scans and tracking landmarks alone cannot supply this mesh. The export streams directly to the chosen destination. Library deletion keeps separately exported copies.
+
+With emulator depth simulation on, Room mode uses a synthetic furnished 5 × 6 m room. The other modes keep their simulated spheres.
 
 ## Live scan coverage
 
@@ -72,7 +85,7 @@ Open a saved object scan, leave **Object cleanup on**, choose **3 passes** and t
 
 Cleanup works best on a single colorful, compact subject against a neutral surface. The trainer finds connected regions with strong color contrast, matches their outlines across camera poses and rejects inconsistent views. It estimates the visible shell from intersecting silhouettes and projects color from the photos. It refines color and selects a checkpoint on reserved views. Look for **Shape from photo outlines** under the result. Small holes, handles and concave surfaces may fill in. Unseen areas and previously discarded photo detail cannot be recovered reliably.
 
-If automatic fitting has too few consistent outlines, the trainer can fall back to depth cleanup or scene reconstruction. If an explicit target cannot be matched, it asks for another selection and keeps the previous model. Multiple boxes use the depth path. The live preview and dots show recorded depth coverage. Final photo fitting runs after saving.
+If automatic fitting has too few consistent outlines, the trainer can fall back to depth cleanup or scene reconstruction. If an explicit target cannot be matched, it asks for another selection and keeps the previous model. Multiple boxes use the depth path. Camera dots show recorded depth coverage. The draft uses a coarser version of the photo fit when enough outlines match.
 
 For a new scan, keep the whole subject inside the box. If the distance warning appears, step back toward 50 cm and use even lighting. Move slowly enough to avoid blur. With a selected box, the camera can skip views that have much less detail or coverage than the preceding views.
 
@@ -91,9 +104,11 @@ Selected objects use an 8 mm coverage grid and a 4 mm replay grid. The live coun
 
 ## Reconstruct inside SplatLab
 
-Tap **3D preview** on the camera screen and start recording. Drag the inset to orbit and pinch to zoom. Check for gaps from the angles you care about. You can pause recording to inspect the draft, then resume to fill gaps. Tap **3D preview** again to hide it.
+**3D preview** starts automatically for object scans. Keep the subject centered and move through an arc. After at least five photos, matching outlines can produce a coarse **Draft** before final color fitting. Drag to orbit, pinch to zoom, or pause for a larger view. Tap **3D preview** to hide it. Until a photo fit is available, the inset can show rough depth or recent photo matches.
 
-The draft uses depth or tracking landmarks as they arrive. With too few points, it tries matching the latest four to six overlapping photos. Move sideways slowly, keeping textured details in view. The camera point counter excludes photo estimates. The inset can keep the last successful view if matching fails. Save the scan and tap **Reconstruct** for the full fit and export.
+Tap **Gaps** to see the estimated shell. Green patches have support from training views at least 12° apart. Amber indicates a narrow range of angles. Gray marks uncertain or unseen patches. The percentage describes revisited patches among visible patches only. Hidden recesses may be missing from the estimate. The camera dots separately describe measured depth.
+
+For **Partial object**, inspect the side you care about when prompted. For **Full object**, follow the white marker around the ring and fill empty sectors, then raise the camera and angle down. The prompts are estimates. Check the draft before saving. Save and tap **Reconstruct** for the full fit and export.
 
 Phone builds from **0.3.0** include an offline CPU trainer. Use **Open reconstruction demo** for a camera-free test. For a real scan, tap **Choose scan mode** and select a mode on an ARCore device. Move slowly around the subject and save at least four tracked views with usable depth. Open the saved scan, select **3 passes** or **8 passes**, tap **Reconstruct** and keep the app open. Tap **View reconstruction** to orbit or **Export splat PLY** to save the model. From **0.4.0**, existing RGB-only scans with four or more tracked frames also offer **Reconstruct**. The app attempts to estimate depth from overlapping photos and recorded camera poses. Keep the subject still, include textured detail and take small sideways steps. Rotating in place, glare, blur and plain surfaces can leave too few matches. The point counter measures live depth or sparse 3D tracking landmarks only. Reconstruction preserves the original files.
 
@@ -146,14 +161,14 @@ Drag to orbit. Pinch or use **−** and **+** to zoom. **Reset** restores the st
 
 1. On a device with Google Play Services for AR, tap **Choose scan mode** and select a mode. Allow camera access. The first ARCore installation may need a connection.
    Object modes request continuous autofocus on phones. A bright preview can still have a long exposure. If the slow exposure hint appears, move more slowly or add diffuse light. The torch can help but may cause reflections. The focus button switches between automatic and fixed focus. ARCore chooses the focus area. Some cameras ignore focus changes. Tap **Torch off** to illuminate the scene if the active camera supports flash.
-2. Wait for tracking, tap **Record** and move slowly. Follow the guidance for the selected mode. **Pause** stops recording while tracking continues. If tracking drops, frame capture waits and resumes automatically. Add light, include textured edges or printed details around the object, and return slowly to a previously tracked view.
+2. Wait for tracking, tap **Record** and move slowly. Follow the guidance for the selected mode. The screen stays awake during recording, including brief tracking interruptions. **Pause** stops recording while tracking continues and restores the normal screen timeout. Saving, opening the guide, reaching the frame limit or leaving the scanner also restores the timeout. If tracking drops, frame capture waits and resumes automatically. Add light, include textured edges or printed details around the object, and return slowly to a previously tracked view.
 3. Tap **View** to cycle between RGB, depth and confidence. Color ramps from blue to red with increasing distance or confidence. Regions without depth show the original camera image. The app requests automatic depth where supported and uses it when raw samples are sparse or missing. If depth images are unavailable, the app projects visible ARCore landmarks onto the camera image. These sparse samples are marked `arcore-features` and carry tracking confidence. Automatic depth has no measured confidence map. In this case Confidence shows RGB with an explanation. In exported frames, `depth.source` is `arcore-automatic` for full depth and the confidence bytes are a binary validity mask.
-4. Tap **Save scan** before leaving. Recording stops at 32 accepted frames. Unsaved frames live in memory. Saved scans stay in private app storage.
+4. Tap **Save scan** before leaving. Recording stops at 128 accepted frames for rooms or 32 otherwise. Unsaved frames live in memory. Saved scans stay in private app storage.
 5. Open a saved scan to browse images. **View point cloud** and **Export PLY** require valid depth. **Export dataset ZIP** also works with RGB and poses alone. The ZIP includes camera images and positions, so choose a private destination.
 
 To replay on Windows, extract the ZIP into a new directory and set `SPLATLAB_SCAN` as above. For COLMAP use `sparse/0` as the model path and `capture/rgb` as the image path. This pose-only model has no matches or triangulated points.
 
-The prototype keeps up to 150,000 occupied cells per replay (10 mm for scenes and 4 mm for selected objects) and stores registered color frames up to 320 × 240 pixels for scenes or 480 × 320 for physical-camera object modes. A tracking gap pauses ingestion until the original anchor tracks again. Frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells.
+The prototype keeps up to 150,000 occupied cells per replay (50 mm for rooms, 10 mm for other scenes and 4 mm for selected objects) and stores registered color frames up to 192 × 144 pixels for rooms, 320 × 240 pixels for other scenes or 480 × 320 for physical-camera object modes. A tracking gap pauses ingestion until the original anchor tracks again. Outside Room mode, frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells.
 
 **Storage and privacy** — Each accepted real-camera object frame also includes a JPEG at the resolution of the ARCore CPU camera stream in `capture/originals/`. The app fits the calibrated, registered images in `capture/rgb/`. Both sets of photos may include background outside the selection and are included in a dataset ZIP. Deleting a library entry removes these images, depth and confidence data, camera metadata, intermediate work and saved reconstructions from the app. Independently exported files remain where you saved them.
 

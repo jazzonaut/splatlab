@@ -120,7 +120,7 @@ private fun List<Vec>.middle() = Vec(map { it.x }.median(),map { it.y }.median()
 
 // Match high-contrast interior patches near their calibrated projections.
 // Only apply a small translation if independent matches agree in 3D.
-private fun translation(a: Photo,b: Photo): Vec? {
+internal fun translation(a: Photo,b: Photo): Vec? {
     val offsets = mutableListOf<Vec>()
     val lens = a.frame.intrinsicsPx
     val other = b.frame.intrinsicsPx

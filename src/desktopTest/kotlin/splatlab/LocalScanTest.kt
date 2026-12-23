@@ -12,6 +12,16 @@ class LocalScanTest {
             ImageIO.read(file).getRGB(0,0,w,h,null,0,w)
         }
         val output = File("build/local-scan").apply { mkdirs() }
+        val live = LivePhotoDraft()
+        val samples = scan.frames.indices.map(scan::read)
+        for (n in 5..samples.size) {
+            val draft = live.update(samples.take(n)) {}
+            if (draft != null) {
+                assertTrue(draft.confirmed <= draft.visible && draft.visible <= draft.cells)
+                println("draft "+n+" matched="+draft.matched+" revisited="+draft.percent+" spread="+draft.spread+
+                    " advice="+draft.advice(ScanMode.PARTIAL,GuideProgress()))
+            }
+        }
         for (clean in listOf(false,true)) {
             val file = output.resolve(if (clean) "clean.ply" else "box.ply")
             val result = trainMobile(scan,false,file,3,cleanup=clean) {}

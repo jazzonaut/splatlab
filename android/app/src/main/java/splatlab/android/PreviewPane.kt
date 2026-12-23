@@ -2,7 +2,8 @@ package splatlab.android
 
 import android.opengl.GLSurfaceView
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.background
+import splatlab.LivePhotoDraft
+import splatlab.PhotoDraft
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -24,49 +25,74 @@ import splatlab.Sample
 import splatlab.SplatModel
 
 @Composable
-internal fun CapturePreview(camera: CameraRenderer, modifier: Modifier) {
-    var scene by remember { mutableStateOf<SplatModel?>(null) }
-    var message by remember { mutableStateOf("Record to begin") }
-    val activity = LocalContext.current as ComponentActivity
+internal fun CapturePreview(camera: CameraRenderer, photoMode: Boolean, modifier: Modifier,
+                            publish: (PhotoDraft?) -> Unit) {
+    var scene by remember(camera) { mutableStateOf<SplatModel?>(null) }
+    var draft by remember(camera) { mutableStateOf<PhotoDraft?>(null) }
+    var message by remember(camera) { mutableStateOf("Building…") }
     LaunchedEffect(camera) {
         val queue = Channel<List<Sample>>(Channel.CONFLATED)
-        val builder = LiveReconstruction()
+        val builder = LiveReconstruction(camera.isRoom)
+        val photos = LivePhotoDraft()
         camera.previewSink = { queue.trySend(it) }
         try {
             for (samples in queue) {
                 val count = samples.size
-                message = if (scene == null) "Building…" else "Updating…"
-                val next = withContext(Dispatchers.Default) {
-                    builder.update(samples) { ensureActive() }
+                val single = photoMode && samples.first().frame.objectCount <= 1
+                val (fit,next) = withContext(Dispatchers.Default) {
+                    val photo = if (single) photos.update(samples) { ensureActive() } else null
+                    photo to (photo?.color ?: builder.update(samples) { ensureActive() })
                 }
-                if (next != null && scene !== next) {
-                    scene = next
-                    message = "${next.count} splats"
-                } else if (scene != null) {
-                    message = "Last good view"
-                } else {
-                    message = if (count < 4) "Need 4 views" else "Move sideways"
+                draft = fit
+                camera.photoDraftFrames = fit?.frames ?: 0
+                publish(fit)
+                scene = next
+                message = when {
+                    fit != null -> "Photo draft"
+                    single && count < 5 -> "Need 5+ photos"
+                    single -> "No photo fit yet"
+                    next != null -> "Rough draft"
+                    count < 4 -> "Need 4 views"
+                    else -> "Move sideways"
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             android.util.Log.w("SplatLab","Preview unavailable",e)
+            publish(null)
+            draft = null
+            scene = null
             message = "Preview unavailable"
         } finally {
+            camera.photoDraftFrames = 0
             camera.previewSink = null
             queue.close()
         }
     }
+    DraftCard(scene,draft,message,modifier)
+}
+
+@Composable
+internal fun DraftCard(scene: SplatModel?, draft: PhotoDraft?, message: String, modifier: Modifier) {
+    var map by remember { mutableStateOf(false) }
+    val activity = LocalContext.current as ComponentActivity
     Surface(modifier,shape=MaterialTheme.shapes.medium,color=labColors.surface.copy(alpha=.96f)) {
-        Column(Modifier.padding(6.dp),
-            horizontalAlignment=Alignment.CenterHorizontally) {
-            val model = scene
-            if (model != null) {
-                PreviewOrbit(activity,model,Modifier.fillMaxWidth().aspectRatio(1f))
-            }
-            Text(message,style=MaterialTheme.typography.labelSmall,
-                modifier=Modifier.background(labColors.surface,MaterialTheme.shapes.small).padding(horizontal=8.dp,vertical=4.dp))
+        Column(Modifier.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+            val model = if (map) draft?.coverage ?: scene else scene
+            if (model != null) PreviewOrbit(activity,model,Modifier.fillMaxWidth().aspectRatio(1f))
+            if (draft != null) {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                    for ((label,active) in listOf("Draft" to false,"Gaps" to true)) {
+                        TextButton({ map = active },contentPadding=PaddingValues(horizontal=4.dp),
+                            modifier=Modifier.weight(1f).height(44.dp)) {
+                            Text(label,color=if (map == active) labColors.primary else labColors.onSurface,
+                                fontWeight=if (map == active) androidx.compose.ui.text.font.FontWeight.Bold else null)
+                        }
+                    }
+                }
+            } else Text(message,
+                style=MaterialTheme.typography.labelSmall,modifier=Modifier.padding(4.dp))
         }
     }
 }
