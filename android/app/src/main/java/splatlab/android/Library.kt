@@ -148,7 +148,7 @@ internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, set
                                     Image(it,null,Modifier.fillMaxWidth().height(126.dp).background(ink),contentScale=ContentScale.Fit)
                                 }
                                 Text(title,style=MaterialTheme.typography.titleMedium)
-                                Text("This permanently removes the captured frames, point cloud and reconstruction from this device. Exported files are kept.")
+                                Text("This permanently removes all original photos, depth data, point clouds and models for this scan from this device. Exported files are kept.")
                             }
                         },
                         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },

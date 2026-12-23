@@ -284,7 +284,8 @@ internal class CameraRenderer(
                 if (running && !picker.blocked && recording.accepts(frame.timestamp,pose) &&
                     guide.wants(recording.frames.lastOrNull()?.scanFromCameraGL,pose,view)) {
                     val capture = captureSample(frame,pose,recording.frames.size+1,rendered,
-                        if (picker.boxes.isEmpty()) null else selection.kept)
+                        if (picker.boxes.isEmpty()) null else selection.kept,
+                        preservePhoto = !recording.simulated && guide.mode in listOf(ScanMode.PARTIAL,ScanMode.FULL))
                     val selected = capture?.keepObjects(picker.boxes)
                     missed = selected == null && picker.boxes.isNotEmpty()
                     if (!recording.simulated && selected?.frame?.objectCrop == true) rejection = quality.check(selected)
@@ -292,7 +293,7 @@ internal class CameraRenderer(
                         recording.append(selected)
                         guide.captured(view)
                         coverage.add(selected)
-                        stats = coverage.stats(recording.replay.points.size)
+                        stats = coverage.stats(coverage.points.size)
                     }
                 }
             }

@@ -68,9 +68,11 @@ The percentage is the fraction of sampled areas with multiple angles. It can dro
 
 ## Clean up a single object
 
-Open a saved object scan, leave **Object cleanup on**, choose **3 passes** and tap **Reconstruct** or **Reconstruct again**. This works with existing cropped scans. For a pale object, several subjects or a colorful background, turn cleanup off if parts disappear. Export the current PLY first if you want to keep it. A successful rerun replaces the local model and leaves the original frames intact.
+Open a saved object scan, leave **Object cleanup on**, choose **3 passes** and tap **Reconstruct** or **Reconstruct again**. This also works with earlier object-mode recordings, with or without a tap. For a different target, move the slider to a clear view and tap a colorful part of the subject in that photo before reconstructing. **Reset to auto** returns to the original hint. For a pale object, several subjects or a colorful background, turn cleanup off if parts disappear. Export the current PLY first if you want to keep it. A successful rerun replaces the local model and leaves the original frames intact.
 
-Cleanup works best on one colorful subject against a neutral surface. The box and the live preview still show the initial depth crop. The CPU trainer separates the foreground, checks view quality and tries to align matching details. It keeps the box crop if it cannot identify a consistent foreground. It cannot restore pixels missing from the recording. The trainer also tests a small depth correction with colors projected from a matching training view. It keeps this result only if it reduces held-out image error. Fine details can improve even when some edge coverage is lost.
+Cleanup works best on a single colorful, compact subject against a neutral surface. The trainer finds connected regions with strong color contrast, matches their outlines across camera poses and rejects inconsistent views. It estimates the visible shell from intersecting silhouettes and projects color from the photos. It refines color and selects a checkpoint on reserved views. Look for **Shape from photo outlines** under the result. Small holes, handles and concave surfaces may fill in. Unseen areas and previously discarded photo detail cannot be recovered reliably.
+
+If automatic fitting has too few consistent outlines, the trainer can fall back to depth cleanup or scene reconstruction. If an explicit target cannot be matched, it asks for another selection and keeps the previous model. Multiple boxes use the depth path. The live preview and dots show recorded depth coverage. Final photo fitting runs after saving.
 
 For a new scan, keep the whole subject inside the box. If the distance warning appears, step back toward 50 cm and use even lighting. Move slowly enough to avoid blur. With a selected box, the camera can skip views that have much less detail or coverage than the preceding views.
 
@@ -83,9 +85,9 @@ Open **Guide** from the library or camera for instructions. Reading the guide pa
 3. Check the mint dot on the tapped surface. In RGB the bright area with a mint outline shows the selected depth samples. Tap again to reposition the last selection. Fit it with **−** and **+**, including the handle. **Box** shows the optional 3D boundary. Try **Shallow** to halve its depth for a front view. Choose **Add** before tapping another object (up to four). **Undo** removes the newest box. **Trimmed** means the app raised the lower edge above a detected horizontal plane.
 4. Tap **Record** to lock the selection with the first saved frame. Check **3D preview** and move around the object. Save, reopen the scan and tap **Reconstruct**.
 
-Boxes stay fixed in 3D. They extend behind the tapped surface. With dense depth the app can drop disconnected surfaces separated by a depth jump. Touching surfaces and other geometry inside the box may remain. Object capture needs depth and discards samples outside the boxes, including RGB pixels, which are saved black. The live camera still shows the whole scene for tracking. A missing or inaccurate depth reading can leave holes. Skip selection to capture the whole scene or use photo matching. **Surface** and **Free** always capture the scene.
+Boxes stay fixed in 3D. They extend behind the tapped surface. With dense depth the app can drop disconnected surfaces separated by a depth jump. Touching surfaces and other geometry inside the box may remain. A tap needs depth and restricts the saved depth samples. New physical-camera object scans keep the full color image even outside the selection. The live camera still shows the whole scene for tracking. A missing or inaccurate depth reading can leave holes. Skip selection to capture the whole scene or use photo matching. **Surface** and **Free** always capture the scene.
 
-Object scans use an 8 mm coverage grid and a 4 mm replay grid. The mobile splat grid starts at 5 mm and expands as needed to stay under the 8,192 splat limit. These spacings do not guarantee sensor accuracy. Cropped frames set the optional `objectCrop` flag.
+Selected objects use an 8 mm coverage grid and a 4 mm replay grid. The live counter counts coverage dots. The mobile splat grid starts at 5 mm and expands as needed to stay under the 8,192 splat limit. These spacings do not guarantee sensor accuracy. Cropped frames set the optional `objectCrop` flag.
 
 ## Reconstruct inside SplatLab
 
@@ -151,7 +153,9 @@ Drag to orbit. Pinch or use **−** and **+** to zoom. **Reset** restores the st
 
 To replay on Windows, extract the ZIP into a new directory and set `SPLATLAB_SCAN` as above. For COLMAP use `sparse/0` as the model path and `capture/rgb` as the image path. This pose-only model has no matches or triangulated points.
 
-The prototype keeps up to 150,000 occupied cells per replay (10 mm for scenes and 4 mm for selected objects) and stores registered color frames up to 320 × 240 pixels for scenes or 480 × 320 for selected objects with depth. A tracking gap pauses ingestion until the original anchor tracks again. Frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells.
+The prototype keeps up to 150,000 occupied cells per replay (10 mm for scenes and 4 mm for selected objects) and stores registered color frames up to 320 × 240 pixels for scenes or 480 × 320 for physical-camera object modes. A tracking gap pauses ingestion until the original anchor tracks again. Frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells.
+
+**Storage and privacy** — Each accepted real-camera object frame also includes a JPEG at the resolution of the ARCore CPU camera stream in `capture/originals/`. The app fits the calibrated, registered images in `capture/rgb/`. Both sets of photos may include background outside the selection and are included in a dataset ZIP. Deleting a library entry removes these images, depth and confidence data, camera metadata, intermediate work and saved reconstructions from the app. Independently exported files remain where you saved them.
 
 ### Test tracking without a phone
 

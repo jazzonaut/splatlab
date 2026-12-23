@@ -45,6 +45,17 @@ class ObjectBoxTest {
         assertEquals(200,mask.count)
     }
 
+    @Test fun fullPhotoSurvivesDepthSelection() {
+        val s = orbitRecording().read(7)
+        val rgb = IntArray(s.colors.size) { it+1 }
+        val original = rgb.copyOf()
+        val shot = s.copy(frame=s.frame.copy(fullColor=true),colors=rgb)
+        val box = ObjectBox.place(hit,pose,up,30,null)
+        val selected = assertNotNull(shot.keepObjects(listOf(box)))
+        assertTrue(selected.mm.any { it == 0 })
+        assertContentEquals(original,selected.colors)
+    }
+
     @Test fun supportPlaneAndResize() {
         val box = ObjectBox.place(hit,pose,up,18,-.055)
         assertTrue(box.trimmed)

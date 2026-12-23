@@ -166,7 +166,8 @@ class CaptureActivity : ComponentActivity() {
                                 GuideButton { running = false; renderer?.running = false }
                             }
                         }
-                        Text(if (saving) "Saving locally…" else status, minLines = 3,
+                        Text(if (saving) "Saving locally…" else status, minLines = 3, maxLines = 3,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
                             Button(enabled = preview != null && !saving && (running || selection.warning == null), onClick = {
@@ -337,7 +338,7 @@ private fun LiveStats(stats: CoverageStats, progress: GuideProgress, mode: ScanM
                 }
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                for (value in listOf("${stats.frames}/32 frames","${stats.points} points","${stats.spanCm} cm span")) {
+                for (value in listOf("${stats.frames}/32 frames","${stats.samples} dots","${stats.spanCm} cm span")) {
                     Text(value,style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.Bold)
                 }
             }

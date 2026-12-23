@@ -80,7 +80,7 @@ internal fun Sample.keepObjects(boxes: List<ObjectBox>): Sample? {
                 continue
             }
         }
-        colors[i] = 0xff000000.toInt()
+        if (!frame.fullColor) colors[i] = 0xff000000.toInt()
         mm[i] = 0
         confidence[i] = 0
     }

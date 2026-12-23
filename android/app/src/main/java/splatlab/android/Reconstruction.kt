@@ -17,6 +17,7 @@ import org.json.JSONObject
 import splatlab.SplatModel
 import splatlab.prepareTraining
 import splatlab.trainMobile
+import splatlab.PhotoPick
 import splatlab.SimulatedDepth
 import java.io.File
 
@@ -57,7 +58,7 @@ internal class Reconstruction : ViewModel() {
         cancelled = true
     }
 
-    fun start(scan: File, models: File, steps: Int, cleanup: Boolean) {
+    fun start(scan: File, models: File, steps: Int, cleanup: Boolean, pick: PhotoPick? = null) {
         if (running) return
         current = scan.name
         preview = null
@@ -80,7 +81,7 @@ internal class Reconstruction : ViewModel() {
                             val source = readScan(scan)
                             val context = currentCoroutineContext()
                             val result = trainMobile(source,source.manifest.depthSource == SimulatedDepth.SOURCE,
-                                output.resolve("best.ply"),steps,preview = { preview = it },cleanup = cleanup) { pass ->
+                                output.resolve("best.ply"),steps,preview = { preview = it },cleanup = cleanup,pick = pick) { pass ->
                                 context.ensureActive()
                                 if (cancelled) throw TrainingStopped()
                                 step = pass.coerceAtLeast(0)
@@ -173,14 +174,14 @@ internal class Reconstruction : ViewModel() {
 
 @Composable
 internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDepth: Boolean, open: (File) -> Unit,
-                                    export: (android.net.Uri,File) -> Unit, singleObject: Boolean) {
+                                    export: (android.net.Uri,File) -> Unit, singleObject: Boolean, pick: PhotoPick? = null) {
     val native = hasDepth && NativeTrainer.available
     val models = remember(scan) { scan.parentFile!!.parentFile!!.resolve("models/${scan.name}") }
     val result = remember(scan,trainer.finished) {
         models.listFiles().orEmpty().filter { it.name.startsWith("model-") }.maxByOrNull { it.name }
     }
     var cleanup by rememberSaveable { mutableStateOf(true) }
-    var steps by rememberSaveable { mutableIntStateOf(if (native) 200 else 3) }
+    var steps by rememberSaveable { mutableIntStateOf(if (native && !singleObject) 200 else 3) }
     HorizontalDivider()
     Text("3D reconstruction",style = MaterialTheme.typography.titleMedium)
     if (trainer.running) {
@@ -203,14 +204,15 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
                 best == 0 -> "Initial model"
                 else -> "Best pass $best"
             }
+            if (info.optString("geometry") == "photo-silhouettes") Text("Shape from photo outlines")
             if (info.optString("geometry") == "multi-view-rgb") Text("Estimated from photos")
             Text("$label · ${info.getInt("splats")} splats")
             if (info.optBoolean("segmented")) {
-                Text("Object cleanup · "+info.optInt("skipped")+" skipped · "+info.optInt("aligned")+" aligned",
+                Text("Object cleanup · "+info.optInt("skipped")+" skipped"+if (info.optInt("aligned") > 0) " · "+info.optInt("aligned")+" aligned" else "",
                     style=MaterialTheme.typography.bodySmall)
             }
             if (info.optBoolean("cleanup") && !info.optBoolean("segmented")) {
-                Text("Kept the box crop. No consistent foreground found.",style=MaterialTheme.typography.bodySmall)
+                Text("Used the recorded scene or depth selection. No consistent foreground found.",style=MaterialTheme.typography.bodySmall)
             }
             if (info.optBoolean("textured")) Text("Detail from matching view",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("adjusted")) Text("Refined geometry",style=MaterialTheme.typography.bodySmall)
@@ -227,10 +229,10 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
         }
         if (singleObject && steps <= 8) {
             FilterChip(cleanup,{ cleanup = !cleanup },{ Text(if (cleanup) "Object cleanup on" else "Object cleanup off") })
-            Text("For one colorful object on a plain background. Turn off if details disappear.",
+            Text("Photo fitting works best with one colorful object on a plain surface. Turn off to use the original selection or scene.",
                 style=MaterialTheme.typography.bodySmall)
         }
-        Button({ trainer.start(scan,models,steps,singleObject && cleanup) }) {
+        Button({ trainer.start(scan,models,steps,singleObject && cleanup,if (cleanup) pick else null) }) {
             Text(if (result == null) "Reconstruct" else "Reconstruct again")
         }
     }

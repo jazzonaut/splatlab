@@ -6,6 +6,7 @@ import java.util.UUID
 
 // Detach both folders before refreshing the library. Recreating the demo with
 // the same ID cannot race background cleanup of the previous copy.
+@Synchronized
 internal fun detachScan(files: File, scan: File) {
     val id = scan.name
     require(id.matches(Regex("[a-zA-Z0-9_-]+")))
@@ -19,6 +20,7 @@ internal fun detachScan(files: File, scan: File) {
     }
     val batch = trash.resolve(UUID.randomUUID().toString())
     check(batch.mkdirs())
+    batch.resolve("id").writeText(id)
     val oldModel = batch.resolve("model")
     if (model.exists()) check(model.renameTo(oldModel))
     if (!scan.renameTo(batch.resolve("capture"))) {
@@ -28,16 +30,26 @@ internal fun detachScan(files: File, scan: File) {
 }
 
 // Also retry unfinished cleanup after process death. Never follow symlinks.
+@Synchronized
 internal fun cleanRemovedScans(files: File) {
     val trash = files.resolve("removed-scans")
     if (Files.isSymbolicLink(trash.toPath())) return
     for (batch in trash.listFiles().orEmpty()) {
         if (runCatching { UUID.fromString(batch.name) }.isFailure) continue
-        if (!batch.resolve("capture").exists()) {
-            batch.delete() // Empty batch left after cleanup or a failed move.
-            continue
-        }
+        if (Files.isSymbolicLink(batch.toPath())) continue
         runCatching {
+            val model = batch.resolve("model")
+            val marker = batch.resolve("id")
+            // If interrupted between moves, restore the model to the visible
+            // scan. An interrupted purge may have already deleted capture/.
+            if (!batch.resolve("capture").exists() && model.exists() && marker.isFile) {
+                val id = marker.readText()
+                require(id.matches(Regex("[a-zA-Z0-9_-]+")))
+                if (files.resolve("scans/$id/manifest.json").isFile) {
+                    val original = files.resolve("models/$id")
+                    if (!original.exists()) check(model.renameTo(original))
+                }
+            }
             Files.walk(batch.toPath()).use { paths ->
                 paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
             }

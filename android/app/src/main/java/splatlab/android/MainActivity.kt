@@ -4,6 +4,11 @@ import android.Manifest
 import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import android.net.Uri
@@ -74,11 +79,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var exportCursor = 0
     private val save = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri -> if (uri != null) export(uri) }
+    ) { uri ->
+        val id = selected
+        val cursor = exportCursor
+        if (uri != null) saveOutput(uri) { out ->
+            val source = if (id == null) SyntheticScan() else readScan(filesDir.resolve("scans/$id"))
+            val cloud = Replay(source).apply { seek(cursor) }
+            writePly(out,cloud.points,(source as? ScanDirectory)?.manifest?.depthSource == SimulatedDepth.SOURCE)
+        }
+    }
 
-    private fun export(uri: Uri, file: File = cacheDir.resolve("export.ply")) {
+    private fun export(uri: Uri, file: File) {
         saveOutput(uri) { out -> out.use { file.inputStream().use { input -> input.copyTo(it) } } }
     }
 
@@ -133,6 +147,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch(Dispatchers.IO) { cleanRemovedScans(filesDir) }
+        // Legacy exports used a shared scratch PLY. New exports stream directly.
+        cacheDir.resolve("export.ply").delete()
+        exportCursor = savedInstanceState?.getInt("exportCursor") ?: 0
         simulate = savedInstanceState?.getBoolean("simulate") ?: emulatorCamera
         splatUri = savedInstanceState?.getString("splat")?.let(Uri::parse)
         selected = savedInstanceState?.getString("scan")
@@ -194,13 +211,13 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean("simulate",simulate)
         outState.putString("splat",splatUri?.toString())
         outState.putString("scan",selected)
+        outState.putInt("exportCursor",exportCursor)
         outState.putString("mode",mode)
         super.onSaveInstanceState(outState)
     }
 
     private fun launchPly(replay: Replay, id: String): String {
-        val simulated = (replay.source as? ScanDirectory)?.manifest?.depthSource == SimulatedDepth.SOURCE
-        writePly(cacheDir.resolve("export.ply").outputStream(),replay.points,simulated)
+        exportCursor = replay.cursor
         save.launch("$id-${replay.cursor}.ply")
         return "Drag the cloud to orbit"
     }
@@ -253,16 +270,43 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     val image = remember(index) {
                         BitmapFactory.decodeFile(folder.resolve(frames[index].rgb).path).asImageBitmap()
                     }
+                    val single = !simulated && frames.all { it.objectCount <= 1 } &&
+                        (frames.all { it.objectCrop } || mode in listOf("Object","Partial object","Full object"))
+                    var pick by remember(folder) { mutableStateOf<PhotoPick?>(null) }
+                    if (frames.any { it.fullColor }) Text("Dataset ZIP includes full photos and background.",style=MaterialTheme.typography.bodySmall)
                     val live = trainer.preview
                     if (live != null) {
                         PreviewOrbit(androidx.compose.ui.platform.LocalContext.current as ComponentActivity,
                             live,Modifier.fillMaxWidth().height(220.dp))
                         Text("Best so far · ${live.count} splats · Drag to orbit",style=MaterialTheme.typography.bodySmall)
+                    } else if (single) {
+                        val frame = frames[index]
+                        Box(Modifier.fillMaxWidth().aspectRatio(image.width.toFloat()/image.height)
+                            .pointerInput(frame.frameId,trainer.running) {
+                                detectTapGestures { point ->
+                                    if (!trainer.running) pick = PhotoPick(frame.frameId,
+                                        point.x.toDouble()/size.width,point.y.toDouble()/size.height)
+                                }
+                            }) {
+                            Image(image,"Tap to select subject",Modifier.fillMaxSize())
+                            pick?.takeIf { it.frameId == frame.frameId }?.let { target ->
+                                Canvas(Modifier.matchParentSize()) {
+                                    val p = Offset(size.width*target.u.toFloat(),size.height*target.v.toFloat())
+                                    drawCircle(androidx.compose.ui.graphics.Color.Black,10.dp.toPx(),p,style=Stroke(5.dp.toPx()))
+                                    drawCircle(labColors.primary,10.dp.toPx(),p,style=Stroke(2.dp.toPx()))
+                                }
+                            }
+                        }
+                        if (pick == null) Text("Auto · Tap a colorful part of the subject to change the target",
+                            style=MaterialTheme.typography.bodySmall)
+                        else TextButton({ pick = null },enabled = !trainer.running) {
+                            Text("Target on frame ${pick?.frameId} · Reset to auto")
+                        }
                     } else Image(image,"Camera frame",Modifier.fillMaxWidth().height(220.dp))
                     if (live == null && frames.size > 1) Slider(index.toFloat(),{ index = it.toInt() },
                         valueRange = 0f..frames.lastIndex.toFloat(),steps = frames.size-2)
                     if (frames.size >= 4) ReconstructionControls(folder,trainer,replay.points.isNotEmpty(),open,export,
-                        !simulated && frames.all { it.objectCrop && it.objectCount <= 1 })
+                        single,pick)
                     else Text("Reconstruction needs at least four tracked views.")
                     if (replay.points.isNotEmpty()) {
                         Button(onClick = { viewer = true },modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) { Text("View point cloud") }

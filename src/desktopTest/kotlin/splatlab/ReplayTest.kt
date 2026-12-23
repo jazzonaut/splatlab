@@ -15,6 +15,18 @@ class ReplayTest {
     }
     @AfterTest fun cleanup() { root.deleteRecursively() }
 
+    @Test fun deferredReplayIncludesEarlierAndLaterFrames() {
+        val recording = Recording("Free")
+        recording.append(scan.read(0))
+        recording.append(scan.read(1))
+        val replay = recording.replay
+        assertEquals(2,replay.cursor)
+        recording.append(scan.read(2))
+        val expected = Replay(scan).also { it.seek(3) }
+        assertEquals(3,replay.cursor)
+        assertEquals(expected.points.toList(),replay.points.toList())
+    }
+
     @Test fun cameraConvention() {
         val pose = Pose(listOf(.0,.0,.0,1.0), listOf(1.0,.0,.0))
         val lens = Lens(900.0,800.0,160.0,320.0)

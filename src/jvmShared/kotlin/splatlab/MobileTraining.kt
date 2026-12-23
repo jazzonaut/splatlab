@@ -3,13 +3,13 @@ package splatlab
 import java.io.File
 import kotlin.math.*
 
-private data class MobileView(val frame: Frame, val target: DoubleArray)
+internal data class MobileView(val frame: Frame, val target: DoubleArray)
 internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String,
                                  val adaptive: Boolean, val fixedMse: Double, val omitted: List<Int> = emptyList(),
                                  val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false, val textured: Boolean = false)
 
 // Reduce rasterization cost while preserving pixel-center calibration.
-private fun trainingView(sample: Sample, simulated: Boolean, original: Sample?): MobileView {
+internal fun trainingView(sample: Sample, simulated: Boolean, original: Sample?): MobileView {
     val f = sample.frame
     val (w,h) = f.imageSize
     val limit = if (f.objectCrop && !simulated) 160 else 96
@@ -22,7 +22,7 @@ private fun trainingView(sample: Sample, simulated: Boolean, original: Sample?):
     val pixels = DoubleArray(width*height*3)
     for (y in 0 until height*factor) for (x in 0 until width*factor) {
         val i = y*w+x
-        if (simulated && sample.mm[i] == 0) continue
+        if ((simulated || f.fullColor && f.objectCrop && original == null) && sample.mm[i] == 0) continue
         val base = 3*(y/factor*width + x/factor)
         for (c in 0..2) pixels[base+c] += ((sample.colors[i] ushr (16-8*c)) and 255)/(255.0*factor*factor)
     }
@@ -145,11 +145,11 @@ private class MobileGrid(cropped: Boolean = false) {
 
 /** Depth-weighted seeds, optional object cleanup and validation-selected refinement. */
 internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, passes: Int,
-                         preview: ((SplatModel) -> Unit)? = null, cleanup: Boolean = true, progress: (Int) -> Unit): MobileResult {
+                         preview: ((SplatModel) -> Unit)? = null, cleanup: Boolean = true, pick: PhotoPick? = null, progress: (Int) -> Unit): MobileResult {
     val frames = source.frames
     require(passes in 1..8)
     require(frames.size in 4..32) { "Capture at least four views." }
-    require(frames.all { it.tracking == "TRACKING" && it.segment == 0 && it.imageSize.max() <= (if (it.objectCrop) 480 else 320) && it.imageSize.min() <= 320 }) {
+    require(frames.all { it.tracking == "TRACKING" && it.segment == 0 && it.imageSize.max() <= (if (it.objectCrop || it.fullColor) 480 else 320) && it.imageSize.min() <= 320 }) {
         "Choose a single tracked scan."
     }
     val cropped = frames.first().objectCrop
@@ -167,6 +167,11 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
         val middle = (range.first+range.last)/2
         range.minBy { abs(it-middle) + if (frames[it].depth == null) 0 else frames.size }
     }.toSet()
+    val objectMode = (source as? ScanDirectory)?.manifest?.mode in listOf("Partial object","Full object","Object")
+    if (cleanup && !simulated && (objectMode || cropped) && frames.all { it.objectCount <= 1 }) {
+        fitPhotoObject(source,pick,holdout,file,passes,preview,progress)?.let { return it }
+        require(pick == null) { "Could not match this subject across views. Try another tap or reset the target." }
+    }
     val fit = if (cleanup && cropped && !simulated && frames.all { it.depth != null && it.objectCount <= 1 }) {
         refineObjects(source,holdout) { progress(-2) }
     } else null

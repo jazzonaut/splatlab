@@ -15,7 +15,12 @@ class Recording(val mode: String, val simulated: Boolean = false) : FrameSource 
     private val samples = mutableListOf<Sample>()
     override val frames = mutableListOf<Frame>()
     override fun read(index: Int) = samples[index]
-    val replay = Replay(this)
+    // Camera capture already maintains live coverage. Build the finer replay
+    // grid only when a consumer requests it, then keep that instance current.
+    private val pointCloud = lazy(LazyThreadSafetyMode.NONE) {
+        Replay(this).also { it.seek(frames.size) }
+    }
+    val replay by pointCloud
     val full get() = frames.size >= 32
     var gaps = 0
 
@@ -33,7 +38,7 @@ class Recording(val mode: String, val simulated: Boolean = false) : FrameSource 
         require(sample.frame.segment == 0 && sample.frame.tracking == "TRACKING")
         samples.add(sample)
         frames.add(sample.frame)
-        replay.step()
+        if (pointCloud.isInitialized()) replay.step()
     }
 }
 
@@ -51,8 +56,12 @@ fun writeCapture(root: File, id: String, source: FrameSource, mode: String, gaps
     require(!folder.exists())
     val stage = root.resolve(".$id.tmp")
     check(stage.mkdirs())
-    writeCaptureContents(stage,id,source,mode,gaps,encode)
-    check(stage.renameTo(folder)) { "Could not finalize scan" }
+    try {
+        writeCaptureContents(stage,id,source,mode,gaps,encode)
+        check(stage.renameTo(folder)) { "Could not finalize scan" }
+    } finally {
+        if (stage.exists()) stage.deleteRecursively()
+    }
     return folder
 }
 
@@ -65,6 +74,11 @@ internal fun writeCaptureContents(stage: File, id: String, source: FrameSource, 
         val calibration = Calibration(f.imageSize, f.intrinsicsPx,"rectified-registered")
         require(cameras.getOrPut(f.cameraId) { calibration } == calibration)
         encode(stage.resolve(f.rgb),sample)
+        sample.originalJpeg?.let { jpeg ->
+            val photos = stage.resolve("capture/originals")
+            check(photos.isDirectory || photos.mkdir())
+            photos.resolve(f.frameId.toString().padStart(6,'0')+".jpg").writeBytes(jpeg())
+        }
         f.depth?.let {
             val buf = ByteBuffer.allocate(sample.mm.size*2).order(ByteOrder.LITTLE_ENDIAN)
             sample.mm.forEach { value -> buf.putShort(value.toShort()) }
@@ -108,7 +122,9 @@ fun writeDataset(folder: File, output: OutputStream) {
         val metadata = Json.decodeFromString<Manifest>(folder.resolve("manifest.json").readText())
         val note = if (metadata.depthSource == SimulatedDepth.SOURCE)
             "Simulated depth and composited RGB. Only the virtual spheres have depth.\n" else ""
-        text("README.txt",note+"Pose-only COLMAP model: sparse/0\nImage folder: capture/rgb\nNo feature tracks or triangulated points.\n")
+        val originals = if (folder.resolve("capture/originals").isDirectory)
+            "Original camera JPEGs (uncropped, including background): capture/originals. Use capture/rgb for registered poses.\n" else ""
+        text("README.txt",note+originals+"Pose-only COLMAP model: sparse/0\nImage folder: capture/rgb\nNo feature tracks or triangulated points.\n")
         folder.walkTopDown().filter { it.isFile }.forEach { file ->
             zip.putNextEntry(ZipEntry(file.relativeTo(folder).invariantSeparatorsPath))
             file.inputStream().use { it.copyTo(zip) }

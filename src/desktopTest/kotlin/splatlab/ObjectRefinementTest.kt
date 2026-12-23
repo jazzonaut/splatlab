@@ -21,6 +21,27 @@ class ObjectRefinementTest {
         return Sample(f,colors,IntArray(colors.size) { 500 },ByteArray(colors.size) { -1 })
     }
 
+    @Test fun photoSelectionUsesColorDespiteMissingDepthAndRejectsLatePoseJump() {
+        val scan = Recording("Full object")
+        for (i in 0 until 15) {
+            val sample = view(i)
+            val camera = source.frames[i].scanFromCameraGL
+            val pose = if (i == 14) camera.copy(tMeters=listOf(1.0,1.0,0.0)) else camera
+            scan.append(sample.copy(frame=sample.frame.copy(scanFromCameraGL=pose,fullColor=true),
+                mm=IntArray(sample.mm.size),confidence=ByteArray(sample.mm.size)))
+        }
+        val model = Files.createTempFile("photo-fit",".ply").toFile()
+        try {
+            val fit = trainMobile(scan,false,model,1,pick=PhotoPick(1,.6,.5)) {}
+            assertEquals("photo-silhouettes",fit.geometry)
+            assertTrue(15 in fit.omitted)
+            assertEquals(fit.count,model.inputStream().use { SplatModel.read(it).count })
+            assertFailsWith<IllegalArgumentException> {
+                trainMobile(scan,false,model,1,pick=PhotoPick(1,.02,.02)) {}
+            }
+        } finally { model.delete() }
+    }
+
     @Test fun cleanupPreservesOriginalAndEnclosedDetails() {
         val scan = Recording("Full object")
         repeat(7) { scan.append(view(it,if (it == 6) 6 else 20)) }

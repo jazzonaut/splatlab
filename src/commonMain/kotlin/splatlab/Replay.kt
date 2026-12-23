@@ -48,9 +48,11 @@ data class Depth(val timestampNs: String, val file: String, val confidence: Stri
 data class Frame(val frameId: Int, val segment: Int, val timestampNs: String,
                  val cameraId: String, val tracking: String, val rgb: String,
                  val imageSize: List<Int>, val intrinsicsPx: Lens,
-                 val scanFromCameraGL: Pose, val depth: Depth?, val objectCrop: Boolean = false, val objectCount: Int = 0)
+                 val scanFromCameraGL: Pose, val depth: Depth?, val objectCrop: Boolean = false, val objectCount: Int = 0,
+                 val fullColor: Boolean = false)
 
-data class Sample(val frame: Frame, val colors: IntArray, val mm: IntArray, val confidence: ByteArray)
+data class Sample(val frame: Frame, val colors: IntArray, val mm: IntArray, val confidence: ByteArray,
+                  val originalJpeg: (() -> ByteArray)? = null)
 data class Point(val position: Vec, val rgb: Int)
 data class Stats(val accepted: Int, val meanConfidence: Int)
 

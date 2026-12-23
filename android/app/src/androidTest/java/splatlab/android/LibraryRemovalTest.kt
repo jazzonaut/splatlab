@@ -7,6 +7,10 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import splatlab.orbitRecording
+import splatlab.Raster
+import splatlab.Recording
+import java.nio.ByteBuffer
+import android.graphics.BitmapFactory
 
 class LibraryRemovalTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
@@ -15,7 +19,22 @@ class LibraryRemovalTest {
         val root = InstrumentationRegistry.getInstrumentation().targetContext.filesDir
         val id = "remove-${System.nanoTime()}"
         val scans = root.resolve("scans")
-        val scan = saveRecording(scans,id,orbitRecording())
+        val recording = Recording("Partial object")
+        val sample = orbitRecording().read(0)
+        fun plane(w: Int,h: Int) = Raster(ByteBuffer.wrap(ByteArray(w*h) { 127 }),w,1)
+        val jpeg = originalPhoto(640,480,plane(640,480),plane(320,240),plane(320,240))
+        recording.append(sample.copy(frame=sample.frame.copy(fullColor=true),originalJpeg=jpeg))
+        val scan = saveRecording(scans,id,recording)
+        val photo = scan.resolve("capture/originals/000001.jpg")
+        val bitmap = BitmapFactory.decodeFile(photo.path)
+        assertEquals(640,bitmap.width)
+        assertEquals(480,bitmap.height)
+        bitmap.recycle()
+        assertTrue(readScan(scan).frames.single().fullColor)
+        val scratch = root.resolve("models/$id/.working/input/cache.bin")
+        scratch.parentFile!!.mkdirs()
+        scratch.writeBytes(ByteArray(4096))
+        val removed = root.resolve("removed-scans")
         val other = saveRecording(scans,"$id-other",orbitRecording())
         val model = root.resolve("models/$id/model-1/best.ply")
         val export = root.resolve("$id.ply")
@@ -32,12 +51,18 @@ class LibraryRemovalTest {
             ui.onNodeWithText("Delete scan?").assertIsDisplayed()
             ui.onNodeWithText("Cancel").performClick()
             ui.waitForIdle()
-            assertTrue(scan.exists() && model.exists())
+            assertTrue(scan.exists() && model.exists() && photo.exists() && scratch.exists())
             trash.performClick()
             ui.onNodeWithText("Delete").performClick()
             ui.waitForIdle()
             trash.assertDoesNotExist()
             assertFalse(scan.exists())
+            ui.waitUntil(5000) { removed.listFiles().orEmpty().none { batch ->
+                batch.resolve("id").let { runCatching { it.readText() }.getOrNull() } == id ||
+                    batch.resolve("capture/capture/originals/000001.jpg").exists() ||
+                    batch.resolve("model/.working/input/cache.bin").exists()
+            } }
+            assertFalse(photo.exists() || scratch.exists())
             assertFalse(root.resolve("models/$id").exists())
             ui.activityRule.scenario.recreate()
             ui.onNodeWithText("Scan $id").assertDoesNotExist()
