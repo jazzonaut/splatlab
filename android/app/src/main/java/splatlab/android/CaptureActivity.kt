@@ -1,6 +1,11 @@
 package splatlab.android
 
 import android.graphics.Bitmap
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.Alignment
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -43,6 +48,42 @@ class CaptureActivity : ComponentActivity() {
     private var overlay by mutableIntStateOf(0)
     private var discard by mutableStateOf(false)
     private var resumed = false
+    private var autoFocus by mutableStateOf(false)
+    private var torch by mutableStateOf(false)
+    private var hasTorch by mutableStateOf(false)
+    private var configuring by mutableStateOf(false)
+
+    private fun cameraControl(auto: Boolean = autoFocus, light: Boolean = torch) {
+        val camera = renderer ?: return
+        if (!resumed || saving || configuring) return
+        if (auto && autoFocus && light == torch) {
+            Toast.makeText(this,"Continuous autofocus is on. Center the subject.",Toast.LENGTH_SHORT).show()
+            return
+        }
+        configuring = true
+        val canSuggestTorch = hasTorch && !light
+        camera.configure { config ->
+            val applied = try {
+                config.focusMode = if (auto) Config.FocusMode.AUTO else Config.FocusMode.FIXED
+                config.flashMode = if (light) Config.FlashMode.TORCH else Config.FlashMode.OFF
+                camera.session.configure(config)
+                camera.suggestTorch = canSuggestTorch
+                true
+            } catch (_: RuntimeException) {
+                false
+            }
+            runOnUiThread {
+                configuring = false
+                if (applied) {
+                    autoFocus = auto
+                    torch = light
+                } else {
+                    Toast.makeText(this,"Camera setting unavailable",Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private var hasFrames by mutableStateOf(false)
     private val recording by lazy { Recording(intent.getStringExtra("mode") ?: "Free",
         emulatorCamera && intent.getBooleanExtra("simulate",false)) }
@@ -56,7 +97,27 @@ class CaptureActivity : ComponentActivity() {
                     Column(Modifier.safeDrawingPadding().padding(8.dp)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             preview?.let { surface ->
-                                AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
+                                AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize()
+                                    .clickable(enabled = !saving && !configuring, onClickLabel = "Enable autofocus") {
+                                        cameraControl(auto = true)
+                                    })
+                                Row(Modifier.align(Alignment.TopCenter).padding(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilledTonalButton({ cameraControl(auto = !autoFocus) },enabled = !configuring && !saving) {
+                                        Text(if (autoFocus) "Auto focus" else "Fixed focus")
+                                    }
+                                    if (hasTorch) FilledTonalButton({ cameraControl(light = !torch) },
+                                        enabled = !configuring && !saving) {
+                                        Text(if (torch) "Torch on" else "Torch off")
+                                    }
+                                }
+                                if (!autoFocus && !running && !saving) {
+                                    Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                                        shape = MaterialTheme.shapes.medium,color = labColors.surface.copy(alpha=.85f)) {
+                                        Text("Center your subject and tap for autofocus",Modifier.padding(8.dp),
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
                             }
                         }
                         Row {
@@ -69,7 +130,8 @@ class CaptureActivity : ComponentActivity() {
                                 }) { Text(if (recording.simulated) "Simulated · ${modes[overlay]}" else "View: ${modes[overlay]}") }
                             } else if (renderer != null) Text("RGB only · No depth")
                         }
-                        Text(if (saving) "Saving locally…" else status)
+                        Text(if (saving) "Saving locally…" else status, minLines = 4,
+                            style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Button(enabled = preview != null && !saving, onClick = {
                                 running = !running
@@ -112,7 +174,12 @@ class CaptureActivity : ComponentActivity() {
                 val session = Session(this)
                 try {
                     val raw = !recording.simulated && session.isDepthModeSupported(Config.DepthMode.RAW_DEPTH_ONLY)
+                    hasTorch = runCatching {
+                        getSystemService(CameraManager::class.java).getCameraCharacteristics(session.cameraConfig.cameraId)
+                            .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    }.getOrDefault(false)
                     session.configure(Config(session).apply {
+                        autoFocus = focusMode == Config.FocusMode.AUTO
                         depthMode = if (raw) Config.DepthMode.RAW_DEPTH_ONLY else Config.DepthMode.DISABLED
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                     })
@@ -123,7 +190,7 @@ class CaptureActivity : ComponentActivity() {
                             hasFrames = captured
                             if (!saving) status = text
                         }
-                    }
+                    }.also { it.suggestTorch = hasTorch }
                 } catch (e: Exception) {
                     session.close()
                     throw e

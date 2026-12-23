@@ -12,12 +12,30 @@ import java.nio.ByteOrder
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
+internal fun trackingHint(reason: TrackingFailureReason, suggestTorch: Boolean) = when (reason) {
+    TrackingFailureReason.INSUFFICIENT_LIGHT -> if (suggestTorch) "Turn on the torch or move to a brighter spot."
+        else "Add light or move to a brighter spot."
+    TrackingFailureReason.INSUFFICIENT_FEATURES -> "Include nearby textured objects or edges. Move sideways slowly."
+    TrackingFailureReason.EXCESSIVE_MOTION -> "Hold still, then move more slowly."
+    TrackingFailureReason.CAMERA_UNAVAILABLE -> "Close other camera apps and reopen capture."
+    TrackingFailureReason.BAD_STATE -> "Return to a known view. If needed, save and start a new scan."
+    else -> "Move slowly across a well-lit, textured surface."
+}
+
 class CameraRenderer(
     val session: Session, val depth: Boolean, val recording: Recording,
     private val rotation: () -> Int, private val status: (String) -> Unit
 ) : GLSurfaceView.Renderer {
     @Volatile var running = false
+    @Volatile var suggestTorch = false
     @Volatile var overlay = 0
+    // Only the GL thread configures a running session, between frame updates.
+    private val pendingConfig = java.util.concurrent.atomic.AtomicReference<((Config) -> Unit)?>(null)
+
+    fun configure(change: (Config) -> Unit) {
+        pendingConfig.set(change)
+    }
+
     private val scene by lazy { SimulatedDepth.Raster(160,120) }
     private var rendered: Raw? = null
     private var uploaded: Raw? = null
@@ -143,6 +161,7 @@ class CameraRenderer(
                 session.setDisplayGeometry(angle,width,height)
                 orientation = angle
             }
+            pendingConfig.getAndSet(null)?.invoke(session.config)
             val frame = session.update()
             if (frame.timestamp == 0L) return
             val tick = frame.timestamp-lastCheck >= 150_000_000L
@@ -157,13 +176,15 @@ class CameraRenderer(
                 anchor?.trackingState?.let { it != TrackingState.TRACKING } == true) {
                 rendered = null
                 draw(frame,raw)
-                if (running && !lost) recording.gaps++
+                if (running && !lost && recording.frames.isNotEmpty()) recording.gaps++
                 lost = true
                 val reason = camera.trackingFailureReason
-                val message = if (reason == TrackingFailureReason.NONE)
-                    "Waiting for tracking · Move slowly across a textured surface"
-                else "Tracking paused · $reason"
-                status("$message\n${recording.frames.size}/32 frames · ${recording.replay.points.size} points")
+                val phase = when {
+                    !running -> "Finding position"
+                    recording.frames.isEmpty() -> "Waiting to record"
+                    else -> "Recording paused"
+                }
+                status("$phase · ${trackingHint(reason,suggestTorch)}\n${recording.frames.size}/32 frames · ${recording.replay.points.size} points")
                 return
             }
             lost = false

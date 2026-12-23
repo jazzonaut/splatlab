@@ -93,7 +93,8 @@ Drag to orbit. Pinch or use **−** and **+** to zoom. **Reset** restores the st
 ### Capture a short scan
 
 1. On a device with Google Play Services for AR, choose **Object** or **Free**. Allow camera access. The first ARCore installation may need a connection.
-2. Wait for tracking, tap **Record** and move slowly. Object mode prompts you to orbit a stationary subject. Free mode suggests overlapping views. Both use the same motion thresholds. **Pause** stops recording while tracking continues.
+   Center your subject and tap the preview to request continuous autofocus. The focus button switches between automatic and fixed focus. ARCore chooses the focus area. Some cameras ignore focus changes. Tap **Torch off** to illuminate the scene if the active camera supports flash.
+2. Wait for tracking, tap **Record** and move slowly. Object mode prompts you to orbit a stationary subject. Free mode suggests overlapping views. Both use the same motion thresholds. **Pause** stops recording while tracking continues. If tracking drops, frame capture waits and resumes automatically. Add light, include textured edges or printed details around the object, and return slowly to a previously tracked view.
 3. On raw-depth devices, tap **View** to cycle between RGB, depth and confidence. Color ramps from blue to red with increasing distance or confidence. Regions without depth show the original camera image.
 4. Tap **Save scan** before leaving. Recording stops at 32 accepted frames. Unsaved frames live in memory. Saved scans stay in private app storage.
 5. Open a saved scan to browse images. **View point cloud** and **Export PLY** require valid depth. **Export dataset ZIP** also works with RGB and poses alone. The ZIP includes camera images and positions, so choose a private destination.
