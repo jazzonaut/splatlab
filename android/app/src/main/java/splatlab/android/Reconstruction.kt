@@ -16,6 +16,8 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import splatlab.SplatModel
 import splatlab.prepareTraining
+import splatlab.trainMobile
+import splatlab.SimulatedDepth
 import java.io.File
 
 internal object NativeTrainer {
@@ -26,6 +28,8 @@ internal object NativeTrainer {
     external fun train(folder: String, steps: Int): Int
     external fun progress(): Int
 }
+
+private class TrainingStopped : Exception()
 
 internal class Reconstruction : ViewModel() {
     var running by mutableStateOf(false)
@@ -68,35 +72,53 @@ internal class Reconstruction : ViewModel() {
                     val input = work.resolve("input")
                     val output = work.resolve("output")
                     try {
-                        val count = prepareTraining(readScan(scan),input,output,steps,::saveImage)
-                        ensureActive()
-                        if (cancelled) return@withContext 0
-                        withContext(Dispatchers.Main) { status = "Training from $count depth points" }
-                        Log.i("SplatLab","Training $steps steps with $count seeds")
-                        // Keep the cancellation signal alive until the blocking JNI call returns,
-                        // including when the activity's ViewModel is cleared.
-                        val selected = withContext(NonCancellable) {
-                            val poll = launch {
-                                delay(300)
-                                while (isActive) {
-                                    if (cancelled) {
-                                        input.resolve("cancel").createNewFile()
-                                        break
-                                    }
-                                    val progress = NativeTrainer.progress()
-                                    withContext(Dispatchers.Main) { step = progress }
-                                    delay(350)
-                                }
+                        val selected = if (steps <= 8) {
+                            check(output.mkdirs())
+                            val source = readScan(scan)
+                            val context = currentCoroutineContext()
+                            val result = trainMobile(source,source.manifest.depthSource == SimulatedDepth.SOURCE,
+                                output.resolve("best.ply"),steps) { pass ->
+                                context.ensureActive()
+                                if (cancelled) throw TrainingStopped()
+                                step = pass
+                                status = if (pass == 0) "Fusing depth and fitting colors…" else "Refining colors…"
                             }
-                            try {
-                                NativeTrainer.train(input.absolutePath,steps)
-                            } finally {
-                                poll.cancelAndJoin()
+                            val info = JSONObject().put("engine","cpu").put("step",result.pass)
+                                .put("totalSteps",steps).put("splats",result.count)
+                                .put("initialMse",result.initialMse).put("bestMse",result.bestMse)
+                            output.resolve("selection.json").writeText(info.toString())
+                            result.pass
+                        } else {
+                            val count = prepareTraining(readScan(scan),input,output,steps,::saveImage)
+                            ensureActive()
+                            if (cancelled) return@withContext -1
+                            withContext(Dispatchers.Main) { status = "Training from $count depth points" }
+                            Log.i("SplatLab","Training $steps steps with $count seeds")
+                            // Keep the cancellation signal alive until the blocking JNI call returns,
+                            // including when the activity's ViewModel is cleared.
+                            withContext(NonCancellable) {
+                                val poll = launch {
+                                    delay(300)
+                                    while (isActive) {
+                                        if (cancelled) {
+                                            input.resolve("cancel").createNewFile()
+                                            break
+                                        }
+                                        val progress = NativeTrainer.progress()
+                                        withContext(Dispatchers.Main) { step = progress }
+                                        delay(350)
+                                    }
+                                }
+                                try {
+                                    NativeTrainer.train(input.absolutePath,steps)
+                                } finally {
+                                    poll.cancelAndJoin()
+                                }
                             }
                         }
                         ensureActive()
-                        if (cancelled || selected == 0) return@withContext 0
-                        check(selected in 1..steps)
+                        if (cancelled || (steps > 8 && selected == 0)) return@withContext -1
+                        check(selected in 0..steps)
                         val meta = output.resolve("selection.json")
                         val choice = JSONObject(meta.readText())
                         check(choice.getInt("step") == selected && choice.getInt("totalSteps") == steps)
@@ -118,14 +140,16 @@ internal class Reconstruction : ViewModel() {
                         work.deleteRecursively()
                     }
                 }
-                status = if (winner == 0) "Reconstruction cancelled" else ""
-                if (winner > 0) finished++
+                status = if (winner < 0) "Reconstruction cancelled" else ""
+                if (winner >= 0) finished++
+            } catch (_: TrainingStopped) {
+                status = "Reconstruction cancelled"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("SplatLab","Reconstruction failed",e)
                 status = if (e is IllegalArgumentException) e.message ?: "Invalid scan"
-                    else "Reconstruction failed. Check free space and Vulkan support."
+                    else "Reconstruction failed. Check free space and retry."
             } finally {
                 running = false
             }
@@ -136,19 +160,19 @@ internal class Reconstruction : ViewModel() {
 @Composable
 internal fun ReconstructionControls(scan: File, trainer: Reconstruction, open: (File) -> Unit,
                                     export: (android.net.Uri,File) -> Unit) {
-    if (!NativeTrainer.available) return
+    val native = NativeTrainer.available
     val models = remember(scan) { scan.parentFile!!.parentFile!!.resolve("models/${scan.name}") }
     val result = remember(scan,trainer.finished) {
         models.listFiles().orEmpty().filter { it.name.startsWith("model-") }.maxByOrNull { it.name }
     }
-    var steps by rememberSaveable { mutableIntStateOf(200) }
+    var steps by rememberSaveable { mutableIntStateOf(if (native) 200 else 3) }
     HorizontalDivider()
     Text("3D reconstruction",style = MaterialTheme.typography.titleMedium)
     if (trainer.running) {
         BackHandler {}
         Text(trainer.status)
         LinearProgressIndicator(progress = { trainer.step.toFloat()/trainer.budget },modifier = Modifier.fillMaxWidth())
-        Text("Step ${trainer.step} of ${trainer.budget} · Keep SplatLab open")
+        Text(if (trainer.budget <= 8) "Pass ${trainer.step} of ${trainer.budget} · Keep SplatLab open" else "Step ${trainer.step} of ${trainer.budget} · Keep SplatLab open")
         OutlinedButton(onClick = trainer::cancel) { Text("Cancel training") }
     } else {
         if (trainer.current == scan.name && trainer.status.isNotBlank()) Text(trainer.status)
@@ -158,13 +182,20 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, open: (
             val save = rememberLauncherForActivityResult(
                 ActivityResultContracts.CreateDocument("application/octet-stream")
             ) { uri -> if (uri != null) export(uri,model) }
-            Text("Best step ${info.getInt("step")} of ${info.getInt("totalSteps")} · ${info.getInt("splats")} splats")
+            val best = info.getInt("step")
+            val label = when {
+                info.optString("engine") != "cpu" -> "Best step $best"
+                best == 0 -> "Depth initialization"
+                else -> "Best pass $best"
+            }
+            Text("$label · ${info.getInt("splats")} splats")
             Button({ open(model) }) { Text("View reconstruction") }
             OutlinedButton({ save.launch("${scan.name}-model.ply") }) { Text("Export splat PLY") }
         }
+        if (!native) Text("On-device CPU · Fits colors to depth geometry",style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (n in listOf(200,2000)) {
-                FilterChip(steps == n,{ steps = n },{ Text("$n steps") })
+            for (n in if (native) listOf(3,200,2000) else listOf(3,8)) {
+                FilterChip(steps == n,{ steps = n },{ Text(if (n <= 8) "$n passes" else "$n steps") })
             }
         }
         Button({ trainer.start(scan,models,steps) }) {

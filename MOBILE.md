@@ -6,7 +6,7 @@
 
 Tap the sliders in the library and choose **Check for updates**. You can also enable **Check daily on launch**. When an update is available, choose **Download update**, then **Install update**. If Android asks, allow installs from SplatLab, return to the app and confirm the update. You can turn the permission off again afterward.
 
-Update checks contact GitHub. Scans stay on your device. The mobile app uses a separate library from development builds. On-device splat training is still experimental and excluded from this release.
+Update checks contact GitHub. Scans stay on your device. The mobile app uses a separate library from development builds. From 0.3.0, use **Open reconstruction demo** to try on-device CPU training, or open a saved scan with at least four views and usable ARCore depth. Tap **Reconstruct**, keep the app open, then choose **View reconstruction** or **Export splat PLY**. The CPU trainer fits color to fixed depth geometry. RGB-only scans cannot be reconstructed.
 
 ## Verifying the app
 

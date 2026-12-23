@@ -10,8 +10,15 @@ internal const val OPACITY = .8
 private const val SH0 = .28209479177387814
 
 /** Fixed isotropic Gaussians. Only the degree-zero RGB coefficients are learned. */
-internal class GaussianBaseline(val centers: List<Vec>) {
+internal class GaussianBaseline(val centers: List<Vec>, private val sigma: Double = SIGMA,
+                                private val depthSource: String = SimulatedDepth.SOURCE) {
     private val colors = DoubleArray(3*centers.size) { .5 }
+
+    fun initialize(id: Int, r: Double, g: Double, b: Double) {
+        colors[3*id] = r
+        colors[3*id+1] = g
+        colors[3*id+2] = b
+    }
 
     private data class Projected(val id: Int, val u: Double, val v: Double, val z: Double)
 
@@ -27,8 +34,8 @@ internal class GaussianBaseline(val centers: List<Vec>) {
         }.sortedBy { it.z }
         val remaining = DoubleArray(w*h) { 1.0 }
         for ((id,u,v,z) in visible) {
-            val sx = max(.5,fx*SIGMA/z)
-            val sy = max(.5,fy*SIGMA/z)
+            val sx = max(.5,fx*sigma/z)
+            val sy = max(.5,fy*sigma/z)
             val xs = max(0,ceil(u-3*sx).toInt())..min(w-1,floor(u+3*sx).toInt())
             val ys = max(0,ceil(v-3*sy).toInt())..min(h-1,floor(v+3*sy).toInt())
             for (y in ys) for (x in xs) {
@@ -78,7 +85,7 @@ internal class GaussianBaseline(val centers: List<Vec>) {
             val header = buildString {
                 appendLine("ply")
                 appendLine("format binary_little_endian 1.0")
-                appendLine("comment depth_source ${SimulatedDepth.SOURCE}")
+                appendLine("comment depth_source $depthSource")
                 appendLine("element vertex ${centers.size}")
                 fields.forEach { appendLine("property float $it") }
                 appendLine("end_header")
@@ -91,7 +98,7 @@ internal class GaussianBaseline(val centers: List<Vec>) {
                 repeat(3) { row.putFloat(0f) }
                 repeat(3) { row.putFloat(((colors[3*id+it]-.5)/SH0).toFloat()) }
                 row.putFloat(ln(OPACITY/(1-OPACITY)).toFloat())
-                repeat(3) { row.putFloat(ln(SIGMA).toFloat()) }
+                repeat(3) { row.putFloat(ln(sigma).toFloat()) }
                 row.putFloat(1f)
                 repeat(3) { row.putFloat(0f) }
                 out.write(row.array())

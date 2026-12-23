@@ -95,10 +95,8 @@ internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, set
                 Tool("Open splat PLY",R.drawable.open_file,openFile)
                 HorizontalDivider(Modifier.padding(start=54.dp))
                 Tool("Open replay",R.drawable.play,replay)
-                if (NativeTrainer.available) {
-                    HorizontalDivider(Modifier.padding(start=54.dp))
-                    Tool(if (preparing) "Preparing scan…" else "Open reconstruction demo",R.drawable.cube,demo,!preparing)
-                }
+                HorizontalDivider(Modifier.padding(start=54.dp))
+                Tool(if (preparing) "Preparing scan…" else "Open reconstruction demo",R.drawable.cube,demo,!preparing)
             }
         }
         Text("Saved scans",style=MaterialTheme.typography.titleMedium,modifier=Modifier.padding(top=8.dp))

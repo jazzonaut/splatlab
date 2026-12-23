@@ -43,6 +43,12 @@ Open `runs/train-<timestamp>/` and compare the **initial**, **trained** and **ta
 
 ## Reconstruct inside SplatLab
 
+Phone builds from **0.3.0** include an offline CPU trainer. Use **Open reconstruction demo** for a camera-free test. For a real scan, choose **Object** or **Free** on an ARCore device with raw depth. Move slowly around the subject and save at least four tracked views with usable depth. Open the saved scan, select **3 passes** or **8 passes**, tap **Reconstruct** and keep the app open. Tap **View reconstruction** to orbit or **Export splat PLY** to save the model. RGB-only scans still support dataset export.
+
+The trainer fuses confidence-weighted depth from 0.15 to 8 m into up to 8,192 fixed spherical Gaussians. It fits colors across views at up to 96 pixels on the longest side and keeps the lowest held-out image error, including the initial depth model. Sparse depth can leave holes. Extra passes refine color only. Real-device quality and speed still need physical testing.
+
+### Optional Brush training on the emulator
+
 The experimental Android debug build embeds a headless Brush trainer on the x86_64 Android 15 emulator. Use the [native build prerequisites](tools/brush/README.md#build-prerequisites), then run `.\android.bat trainer` from PowerShell 7. Close any standalone Brush emulator using the same AVD first. Once the native library exists, `.\android.bat emulator` also includes it. Release builds exclude this library.
 
 1. Choose **Open reconstruction demo** to generate a 15-frame simulated orbit locally, or select a saved depth scan in the library.
