@@ -19,7 +19,7 @@ Keep the original `$HOME\.splatlab\mobile.p12` and its password safe. The script
 For each release, raise the integer code and set a new display version. For example, from the project root run
 
 ```powershell
-.\tools\release.ps1 -VersionCode 12 -VersionName 0.9.1
+.\tools\release.ps1 -VersionCode 13 -VersionName 0.10.1
 ```
 
 The script builds and verifies the signed APK locally. To distribute it, publish a stable release for the intended commit in the configured GitHub repository. Attach only the signed `build/releases/splatlab-12.apk` with that exact naming convention. Mark the release as latest. Leave the optional `.idsig` file out. The script never uploads or pushes.

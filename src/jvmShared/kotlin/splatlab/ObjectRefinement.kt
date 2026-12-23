@@ -17,7 +17,7 @@ private class Region(val sample: Sample) {
         val g = c shr 8 and 255
         val b = c and 255
         val hi = maxOf(r,g,b)
-        255*(hi-minOf(r,g,b))/(hi+30)
+        min(3*(hi-minOf(r,g,b))/2,255*(hi-minOf(r,g,b))/(hi+30))
     }
     val mask = BooleanArray(w*h)
     var area = 0
@@ -39,15 +39,15 @@ private class Region(val sample: Sample) {
             low = a/n
             high = b/(count-n)
         }
-        if (high-low < 52 || high < 94) return false
-        val threshold = low+(high-low)*.46
+        if (high-low < 52 || high < 90) return false
+        val threshold = low+(high-low)*.4
         val queue = IntArray(mask.size)
         val seen = BooleanArray(mask.size)
         fun component(seed: Int, foreground: Boolean): Int {
             var start = 0
             var end = 0
             fun add(i: Int) {
-                if (!seen[i] && (if (foreground) valid[i] && chroma[i] >= threshold else !mask[i])) {
+                if (!seen[i] && (if (foreground) valid[i] && chroma[i] >= threshold else valid[i] && !mask[i])) {
                     seen[i] = true
                     queue[end++] = i
                 }
@@ -73,7 +73,7 @@ private class Region(val sample: Sample) {
         if (area < max(40,count/10)) return false
         // Restore small enclosed low-chroma details such as labels and highlights.
         seen.fill(false)
-        for (i in mask.indices) if (!mask[i] && !seen[i]) {
+        for (i in mask.indices) if (valid[i] && !mask[i] && !seen[i]) {
             val n = component(i,false)
             if (n > area/7) continue
             if ((0 until n).all { val p = queue[it]; valid[p] && p%w in 1 until w-1 && p/w in 1 until h-1 }) {

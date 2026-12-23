@@ -6,7 +6,7 @@ import kotlin.math.*
 private data class MobileView(val frame: Frame, val target: DoubleArray)
 internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String,
                                  val adaptive: Boolean, val fixedMse: Double, val omitted: List<Int> = emptyList(),
-                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false)
+                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false, val textured: Boolean = false)
 
 // Reduce rasterization cost while preserving pixel-center calibration.
 private fun trainingView(sample: Sample, simulated: Boolean, original: Sample?): MobileView {
@@ -68,6 +68,31 @@ private class MobileGrid(cropped: Boolean = false) {
         val model = GaussianBaseline(seeds.map { it.position*(1/it.weight) },min(.05,size*.5),source)
         seeds.forEachIndexed { id,s -> model.initialize(id,s.r/s.weight,s.g/s.weight,s.b/s.weight) }
         return model
+    }
+
+    fun texturedModel(source: String, ref: Sample): GaussianBaseline? {
+        val model = model(source).resized(DoubleArray(cells.size) { min(.05,size*.64) })
+        val f = ref.frame
+        val (w,h) = f.imageSize
+        val pose = f.scanFromCameraGL
+        var matched = 0
+        cells.values.forEachIndexed { id,seed ->
+            val p = seed.position*(1/seed.weight)
+            val (x,y) = f.intrinsicsPx.project(p,pose) ?: return@forEachIndexed
+            val u = x.roundToInt()
+            val v = y.roundToInt()
+            if (u !in 0 until w || v !in 0 until h) return@forEachIndexed
+            val index = v*w+u
+            val observed = ref.mm[index]*.001
+            val range = -pose.rotate(p-pose.center,true).z
+            // Reject masked pixels and surfaces hidden behind a nearer layer.
+            if (observed == 0.0 || range-observed > min(.045,observed*.18)) return@forEachIndexed
+            val color = ref.colors[index]
+            fun mix(channel: Int,current: Double) = .1*current/seed.weight+.9*(color shr channel and 255)/255
+            model.initialize(id,mix(16,seed.r),mix(8,seed.g),mix(0,seed.b))
+            matched++
+        }
+        return model.takeIf { matched >= max(16,cells.size/5) }
     }
 
     // Use the third nearest neighbor to resist a single noisy pair. Bound both
@@ -180,8 +205,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     require(grid.cells.size >= 32) {
         "Too few matching details. Move sideways around a textured subject in good light. Keep views overlapping."
     }
-    if (fit != null) {
-        val cameras = fit.samples.filterKeys { it !in holdout }.values
+    fun prune(grid: MobileGrid, cameras: Collection<Sample>, requireHalfOfAllViews: Boolean = false) {
         var checked = 0
         val supported = grid.cells.filterValues { seed ->
             if (checked++ % 256 == 0) progress(-2)
@@ -198,10 +222,11 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
                 tested++
                 if (s.mm[v*w+u] != 0) hits++
             }
-            hits >= 2 && hits*5 >= tested*3
+            hits >= 2 && (if (requireHalfOfAllViews) hits*2 >= cameras.size else hits*5 >= tested*3)
         }
         if (supported.size >= max(32,grid.cells.size/5)) grid.cells.keys.retainAll(supported.keys)
     }
+    if (fit != null) prune(grid,fit.samples.filterKeys { it !in holdout }.values)
     var model = grid.model(geometry)
     fun score(candidate: GaussianBaseline): Double {
         var sum = 0.0
@@ -259,7 +284,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     }
     // Challenge the exact fixed-size winner, keeping it on ties or regressions.
     val fixedMse = best
-    val fixedPass = winner
+    var fixedPass = winner
     var refined = fixed
     var lowest = score(fixed)
     for (factor in listOf(.6,.8)) {
@@ -305,9 +330,66 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
             }
         }
     }
+    // Prefer a coherent texture from one training camera over smearing
+    // misregistered detail across views. Unseen voxels retain fused colors.
+    var textured = false
+    if (fit != null) {
+        val cameras = fit.samples.filterKeys { it !in holdout }.values.toList()
+        // Test a small range bias on close objects. Translate each depth cloud
+        // toward its camera by 4% of mean range without shrinking the object.
+        // Keep the original poses for texture projection and validation.
+        val corrected = MobileGrid(true)
+        for (s in cameras.distinctBy { it.frame.depth?.timestampNs }) {
+            progress(passes)
+            val pose = s.frame.scanFromCameraGL
+            var total = 0.0
+            var count = 0
+            for (d in s.mm) if (d > 0) { total += d; count++ }
+            if (count == 0) continue
+            val p = pose.center+pose.rotate(Vec(0.0,0.0,total/count*.001*.04))
+            corrected.add(s.copy(frame=s.frame.copy(scanFromCameraGL=pose.copy(tMeters=listOf(p.x,p.y,p.z)))))
+        }
+        prune(corrected,cameras,requireHalfOfAllViews=true)
+        val references = if (corrected.cells.size >= max(64,grid.cells.size/5)) min(12,cameras.size) else 0
+        var lowestError = Double.POSITIVE_INFINITY
+        var detail: GaussianBaseline? = null
+        for (i in 0 until references) {
+            progress(passes)
+            val ref = cameras[i*cameras.size/references]
+            val candidate = corrected.texturedModel(geometry,ref) ?: continue
+            val error = score(candidate)
+            if (error < lowestError) {
+                lowestError = error
+                detail = candidate
+            }
+        }
+        if (detail != null) {
+            val candidate = detail
+            for (iteration in 0..min(2,passes)) {
+                if (iteration > 0) {
+                    for (view in training) {
+                        progress(passes)
+                        candidate.accumulate(view.frame,view.target)
+                    }
+                    candidate.update()
+                }
+                val error = if (iteration == 0) lowestError else score(candidate)
+                if (error < best) {
+                    grid = corrected
+                    silhouette = false
+                    textured = true
+                    fixedPass = iteration
+                    adjusted = false
+                    best = error
+                    candidate.save(file)
+                    preview?.invoke(candidate.snapshot())
+                }
+            }
+        }
+    }
     val omitted = if (fit == null) emptyList() else frames.indices.filterNot { it in fit.samples }.map { frames[it].frameId }
-    return MobileResult(grid.cells.size,fixedPass,initial,best,geometry,adaptive,fixedMse,omitted,
-        fit?.aligned ?: 0,fit != null,adjusted,silhouette)
+    return MobileResult(grid.cells.size,fixedPass,initial,best,geometry,adaptive && !textured,fixedMse,omitted,
+        fit?.aligned ?: 0,fit != null,adjusted,silhouette,textured)
 }
 
 /** Single-worker preview. Inputs are append-only snapshots taken on the capture thread. */

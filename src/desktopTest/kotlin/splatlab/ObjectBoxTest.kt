@@ -17,6 +17,34 @@ class ObjectBoxTest {
         assertNull(tapDepth(1,1,3,3,depth,ByteArray(9)))
     }
 
+    @Test fun rejectAmbiguousTap() {
+        val depth = IntArray(25) { 800 }
+        val quality = ByteArray(25) { -1 }
+        for (center in listOf(0,320,1300)) {
+            depth[12] = center
+            assertNull(reliableHitDepth(2,2,5,5,depth,quality))
+        }
+        depth[12] = 805
+        assertEquals(800,reliableHitDepth(2,2,5,5,depth,quality))
+    }
+
+    @Test fun denseSelectionSeparatesLayersAndUnionsTaps() {
+        val lens = Lens(100.0,100.0,9.5,4.5)
+        val depth = IntArray(200) { if (it%20 < 10) 1000 else 1150 }
+        val quality = ByteArray(200) { -1 }
+        val a = ObjectBox.place(Vec(-.05,0.0,-1.0),pose,up,40,null)
+        val b = ObjectBox.place(Vec(.0575,0.0,-1.15),pose,up,40,null)
+        val mask = SelectionMask()
+        mask.update(listOf(a),pose,lens,20,depth,quality,true)
+        assertEquals(100,mask.count)
+        assertTrue(mask.kept[0])
+        assertFalse(mask.kept[19])
+        mask.update(listOf(a,b),pose,lens,20,depth,quality,true)
+        assertEquals(200,mask.count)
+        mask.update(listOf(a),pose,lens,20,depth,quality,false)
+        assertEquals(200,mask.count)
+    }
+
     @Test fun supportPlaneAndResize() {
         val box = ObjectBox.place(hit,pose,up,18,-.055)
         assertTrue(box.trimmed)

@@ -96,7 +96,7 @@ internal class Reconstruction : ViewModel() {
                                 .put("totalSteps",steps).put("splats",result.count)
                                 .put("cleanup",cleanup).put("silhouette",result.silhouette)
                                 .put("aligned",result.aligned).put("segmented",result.segmented)
-                                .put("skipped",result.omitted.size).put("adjusted",result.adjusted)
+                                .put("skipped",result.omitted.size).put("adjusted",result.adjusted).put("textured",result.textured)
                                 .put("adaptive",result.adaptive).put("fixedMse",result.fixedMse)
                                 .put("initialMse",result.initialMse).put("bestMse",result.bestMse)
                             output.resolve("selection.json").writeText(info.toString())
@@ -212,6 +212,7 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
             if (info.optBoolean("cleanup") && !info.optBoolean("segmented")) {
                 Text("Kept the box crop. No consistent foreground found.",style=MaterialTheme.typography.bodySmall)
             }
+            if (info.optBoolean("textured")) Text("Detail from matching view",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("adjusted")) Text("Refined geometry",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("adaptive")) Text("Adaptive splat sizes",color=labColors.primary,style=MaterialTheme.typography.bodySmall)
             Button({ open(model) }) { Text("View reconstruction") }

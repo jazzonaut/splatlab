@@ -55,7 +55,6 @@ internal class CameraRenderer(
 
     private val scene by lazy { SimulatedDepth.Raster(160,120) }
     private var rendered: Raw? = null
-    private var pickPose: ScanPose? = null
     private var uploaded: Raw? = null
     private var uploadedMode = -1
     private var anchor: Anchor? = null
@@ -63,6 +62,19 @@ internal class CameraRenderer(
     private var failed = false
     private val quality = splatlab.CaptureQuality()
     private var lastCheck = 0L
+    private var exposureCheck = 0L
+    private var slowExposure = false
+    private val selection = splatlab.SelectionMask()
+
+    private fun updateExposure(frame: Frame) {
+        if (recording.simulated || frame.timestamp-exposureCheck < 500_000_000L) return
+        exposureCheck = frame.timestamp
+        val exposure = try {
+            frame.imageMetadata.getLong(ImageMetadata.SENSOR_EXPOSURE_TIME)
+        } catch (_: Exception) { 0L }
+        // Hysteresis prevents hints flashing on and off as auto exposure settles.
+        slowExposure = exposure >= if (slowExposure) 15_000_000L else 22_000_000L
+    }
     private var width = 1
     private var height = 1
     private var orientation = -1
@@ -97,6 +109,7 @@ internal class CameraRenderer(
             uniform samplerExternalOES rgb;
             uniform sampler2D diagnostic;
             uniform int mode;
+            uniform vec2 texel;
             varying vec2 uv;
             void main(){
                 vec3 base=texture2D(rgb,uv).rgb;
@@ -105,7 +118,14 @@ internal class CameraRenderer(
                 vec3 tint=vec3(t,1.-abs(2.*t-1.),1.-t);
                 if (mode==4 || mode==5) {
                     if (mode==5 && d.a>0.1) base=d.rgb;
-                    if (d.a<0.9) base*=0.32;
+                    if (d.a<0.9) base*=0.42;
+                    else {
+                        vec2 dx=vec2(texel.x,0.);
+                        vec2 dy=vec2(0.,texel.y);
+                        float h=min(texture2D(diagnostic,uv+dx).a,texture2D(diagnostic,uv-dx).a);
+                        float v=min(texture2D(diagnostic,uv+dy).a,texture2D(diagnostic,uv-dy).a);
+                        if(min(h,v)<0.9) base=mix(base,vec3(.19,1.,.79),.88);
+                    }
                 } else if (mode==3) base=mix(base,d.rgb,d.a);
                 else if (mode!=0 && d.a>0.5) base=mix(base,tint,0.72);
                 gl_FragColor=vec4(base,1.);
@@ -149,17 +169,17 @@ internal class CameraRenderer(
         glBindTexture(GL_TEXTURE_EXTERNAL_OES,textures[0])
         glActiveTexture(GL_TEXTURE1)
         glBindTexture(GL_TEXTURE_2D,textures[1])
-        val mask = pickPose?.takeIf { !lost && overlay == 0 && picker.boxes.isNotEmpty() && recording.frames.isEmpty() }
-        val mode = if (mask != null && raw != null) {
+        val mask = !lost && overlay == 0 && picker.boxes.isNotEmpty()
+        val mode = if (mask && raw != null) {
             if (raw.simulatedColors != null) 5 else 4
         } else if (raw == null || (raw.automatic && overlay == 2)) 0 else if (raw.simulatedColors != null && overlay == 0) 3 else overlay
         if (raw != null && mode != 0 && (uploaded !== raw || uploadedMode != mode)) {
             uploaded = raw
             uploadedMode = mode
             if (diagnostic.capacity() < raw.mm.size*4) diagnostic = ByteBuffer.allocateDirect(raw.mm.size*4)
+            glUniform2f(glGetUniformLocation(program,"texel"),1f/raw.width,1f/raw.height)
             val pixels = diagnostic
             pixels.clear()
-            val lens = if (mask != null) textureLens(frame.camera,raw.width,raw.height) else null
             for (i in raw.mm.indices) {
                 if (mode == 3 || mode == 5) {
                     val rgb = raw.simulatedColors!![i]
@@ -170,12 +190,8 @@ internal class CameraRenderer(
                 }
                 val alpha: Byte = when {
                     raw.mm[i] == 0 -> 0
-                    lens == null || mask == null -> -1
-                    raw.mm[i] !in 150..8000 || raw.quality[i].toInt() == 0 -> 100
-                    else -> {
-                        val point = lens.unproject(i%raw.width,i/raw.width,raw.mm[i]/1000.0,mask)
-                        if (picker.boxes.any { it.contains(point) }) -1 else 100
-                    }
+                    !mask || selection.kept[i] -> -1
+                    else -> 100
                 }
                 pixels.put(alpha)
             }
@@ -219,12 +235,13 @@ internal class CameraRenderer(
             }
             val frame = session.update()
             if (frame.timestamp == 0L) return
-            val tick = frame.timestamp-lastCheck >= 150_000_000L
+            val tick = frame.timestamp-lastCheck >= (if (picker.active) 50_000_000L else 150_000_000L)
             if (!tick) {
                 draw(frame,rendered)
                 return
             }
             lastCheck = frame.timestamp
+            updateExposure(frame)
             val camera = frame.camera
             if (camera.trackingState != TrackingState.TRACKING ||
                 anchor?.trackingState?.let { it != TrackingState.TRACKING } == true) {
@@ -259,11 +276,15 @@ internal class CameraRenderer(
                     SimulatedDepth.render(textureLens(camera,scene.width,scene.height),pose,scene)
                     rendered = Raw(scene.width,scene.height,frame.timestamp,scene.mm,scene.confidence,scene.colors)
                 }
-                pickPose = pose
                 if (picker.active) picker.update(frame,origin,pose,rendered,session,recording.frames.isNotEmpty())
+                if (picker.boxes.isNotEmpty()) rendered?.let { raw ->
+                    selection.update(picker.boxes,pose,textureLens(camera,raw.width,raw.height),
+                        raw.width,raw.mm,raw.quality,raw.automatic || recording.simulated)
+                }
                 if (running && !picker.blocked && recording.accepts(frame.timestamp,pose) &&
                     guide.wants(recording.frames.lastOrNull()?.scanFromCameraGL,pose,view)) {
-                    val capture = captureSample(frame,pose,recording.frames.size+1,rendered,picker.boxes.isNotEmpty())
+                    val capture = captureSample(frame,pose,recording.frames.size+1,rendered,
+                        if (picker.boxes.isEmpty()) null else selection.kept)
                     val selected = capture?.keepObjects(picker.boxes)
                     missed = selected == null && picker.boxes.isNotEmpty()
                     if (!recording.simulated && selected?.frame?.objectCrop == true) rejection = quality.check(selected)
@@ -278,6 +299,8 @@ internal class CameraRenderer(
             draw(frame,rendered)
             val hint = when {
                 rejection != null -> rejection
+                picker.active && overlay == 0 && (rendered == null || selection.count == 0) ->
+                    if (recording.frames.isEmpty()) "No selection visible · Tap the subject again" else "Subject out of view · Return to it slowly"
                 missed -> "Keep the box in view and move slowly for depth"
                 recording.full -> "Frame limit reached · Save scan"
                 !running -> "Tracking ready · ${guide.mode.title}"
@@ -287,6 +310,8 @@ internal class CameraRenderer(
             val source = when {
                 recording.simulated -> "Simulated depth"
                 picker.active && picker.distanceCm in 1..29 -> "About ${picker.distanceCm} cm · Step back for steadier depth"
+                slowExposure && suggestTorch -> "Slow exposure · Try the torch or more light"
+                slowExposure -> "Slow exposure · Move slowly or add light"
                 rendered?.features == true -> "Sparse tracking points · Keep moving sideways"
                 !depth -> "RGB only · Move sideways for photo reconstruction"
                 rendered == null -> "Waiting for depth · Move sideways slowly"

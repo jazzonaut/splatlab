@@ -101,7 +101,7 @@ internal fun matchesCameraImage(imageNs: Long, cameraNs: Long, frameNs: Long): B
 
 // ARCore raw depth is in texture coordinates. Sample the CPU image through
 // ARCore's crop mapping, never by stretching the entire YUV image.
-fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, objectScan: Boolean = false): Sample? = try {
+fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: BooleanArray? = null): Sample? = try {
     frame.acquireCameraImage().use { image ->
         if (!matchesCameraImage(image.timestamp, frame.androidCameraTimestamp, frame.timestamp)) return null
         val camera = frame.camera
@@ -110,7 +110,7 @@ fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, objectScan: Bo
         val scale = maxOf(1, ((raw?.width ?: tw)+319)/320, ((raw?.height ?: th)+239)/240)
         // Keep a registered grid, sampling YUV independently of the depth
         // resolution. Replicated depth cells add color detail, not range data.
-        val detail = objectScan && raw != null && !raw.features && raw.simulatedColors == null
+        val detail = selection != null && raw != null && !raw.features && raw.simulatedColors == null
         val ratio = minOf(1.0,480.0/tw,320.0/th,image.width.toDouble()/tw,image.height.toDouble()/th)
         val w = if (detail) (tw*ratio).roundToInt() else (raw?.width ?: tw)/scale
         val h = if (detail) (th*ratio).roundToInt() else (raw?.height ?: th)/scale
@@ -143,6 +143,7 @@ fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, objectScan: Bo
                 val j = if (detail) ((i/w*raw.height+h/2)/h).coerceAtMost(raw.height-1)*raw.width +
                     ((i%w*raw.width+w/2)/w).coerceAtMost(raw.width-1)
                 else (i/w*raw.height/h)*raw.width + (i%w*raw.width/w)
+                if (selection != null && !selection[j]) continue
                 mm[i] = raw.mm[j]
                 quality[i] = raw.quality[j]
                 if (mm[i] > 0 && raw.simulatedColors != null) colors[i] = raw.simulatedColors[j]

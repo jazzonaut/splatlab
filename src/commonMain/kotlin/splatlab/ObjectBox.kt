@@ -6,7 +6,7 @@ private fun Vec.dotAxis(axis: Vec) = x*axis.x + y*axis.y + z*axis.z
 
 /** All distances are in the scan anchor's coordinate system, in metres. */
 internal class ObjectBox(
-    private val hit: Vec, private val up: Vec, private val forward: Vec,
+    val hit: Vec, private val up: Vec, private val forward: Vec,
     val widthCm: Int, private val supportHeight: Double? = null, val shallow: Boolean = false
 ) {
     private val right = forward.cross(up)
@@ -56,6 +56,14 @@ internal fun tapDepth(x: Int, y: Int, width: Int, height: Int, mm: IntArray, qua
     if (values.size < 3) return null
     values.sort()
     return values[values.size/2]
+}
+
+// Dense depth at a boundary may have a background majority in the patch.
+internal fun reliableHitDepth(x: Int, y: Int, width: Int, height: Int, mm: IntArray, quality: ByteArray): Int? {
+    val median = tapDepth(x,y,width,height,mm,quality) ?: return null
+    val i = y*width+x
+    if ((quality[i].toInt() and 255) < 64 || mm[i] !in 150..8000) return null
+    return median.takeIf { abs(mm[i]-it) <= max(30,it*8/100) }
 }
 
 // Only mutate a fresh capture, before it is shared with replay or preview.

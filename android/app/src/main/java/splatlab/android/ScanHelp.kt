@@ -23,7 +23,7 @@ internal fun GuideButton(beforeOpen: () -> Unit = {}) {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Section("1   Light and focus","Use bright, even light. Keep the subject still. Include nearby textured edges so tracking can start. Try Auto focus. Use the torch if needed, but watch for glare on glossy surfaces.")
                 Section("2   Pick your subject","Choose Partial object for one side or Full object for a complete orbit. Before recording, tap the middle of the object. For a cup, tap the printed front, away from the rim. Move sideways slowly if depth is missing. If the distance warning appears, step back toward 50 cm and keep the object centered.")
-                Section("3   Fit the box","Use − and + to fit the last box around the whole subject, including the handle. Bright areas show the depth samples inside. Try Shallow for one side if objects behind it are also bright. Tap to add up to four boxes. Undo removes the last one. A detected tabletop can trim the bottom. Anything inside may remain. Outside pixels are saved black.")
+                Section("3   Check the selection","Use − and + to fit the last box around the whole subject, including the handle. Bright areas show the depth samples inside. Try Shallow for one side if objects behind it are also bright. Tap again to move the selection. Choose Add before tapping a second object. Up to four selections are supported. Box shows the 3D boundary. The dot marks the surface you tapped. Undo removes the last one. A detected tabletop can trim the bottom. Anything inside may remain. Outside pixels are saved black.")
                 Section("4   Record","Boxes lock with the first frame. Skip selection to capture the scene. Surface and Free always capture the scene. Walk in a slow arc, keeping overlapping views. For a flat surface, slide sideways. Aim for at least four sharp frames.")
                 Section("5   Read coverage","Green means seen from different angles. Amber needs another angle. Red means weak depth. The percentage counts sampled areas only. Saved cloud colors come from the camera. RGB shows the camera. Depth shows distance. Confidence needs raw depth.")
                 Section("6   Check and save","Turn on 3D preview. Drag to rotate and pinch to zoom. Pause to check for gaps. Tap Record to resume after reading this guide. Save scan, open it in the library, then tap Reconstruct. Choose View reconstruction or Export splat PLY.")
@@ -44,12 +44,17 @@ private fun Section(title: String, body: String) {
 
 @Composable
 internal fun BoxScope.SelectionOverlay(view: BoxView, picker: ObjectPicker, editable: Boolean) {
+    var wire by remember { mutableStateOf(false) }
     Canvas(Modifier.matchParentSize()) {
         clipRect {
             view.outlines.forEachIndexed { index, p ->
                 val color = if (index == view.count-1) Color(0xff43ffd2) else Color.White
                 fun vertex(i: Int) = Offset(p[i*2],p[i*2+1])
-                for (i in 0..7) for (bit in listOf(1,2,4)) if (i and bit == 0) {
+                val target = vertex(8)
+                drawCircle(Color.Black.copy(alpha=.6f),8.dp.toPx(),target)
+                drawCircle(color,6.dp.toPx(),target)
+                drawCircle(Color.Black,3.dp.toPx(),target)
+                if (wire) for (i in 0..7) for (bit in listOf(1,2,4)) if (i and bit == 0) {
                     drawLine(Color.Black.copy(alpha=.65f),vertex(i),vertex(i+bit),3.dp.toPx())
                     drawLine(color,vertex(i),vertex(i+bit),1.6.dp.toPx())
                 }
@@ -61,15 +66,22 @@ internal fun BoxScope.SelectionOverlay(view: BoxView, picker: ObjectPicker, edit
         shape=MaterialTheme.shapes.medium,color=labColors.surface.copy(alpha=.93f)) {
         Column(horizontalAlignment=Alignment.CenterHorizontally) {
             if (view.count > 0 && view.warning == null) {
-                FilterChip(view.shallow,{ picker.toggleDepth() },
-                    { Text(if (view.shallow) "Shallow · half depth" else "Shallow") })
+                Text(if (view.adding) "Tap another object to add it"
+                    else "Bright area is kept · Tap to reposition",Modifier.padding(top=6.dp),
+                    style=MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    FilterChip(view.adding,{ picker.toggleAdd() },{ Text(if (view.adding) "Cancel" else "Add") },
+                        enabled=view.count < 4)
+                    FilterChip(view.shallow,{ picker.toggleDepth() },{ Text("Shallow") })
+                    FilterChip(wire,{ wire = !wire },{ Text("Box") })
+                }
             }
             when {
                 view.warning != null -> Row(verticalAlignment=Alignment.CenterVertically) {
                     Text(view.warning,Modifier.weight(1f).padding(8.dp),style=MaterialTheme.typography.bodySmall)
                     TextButton({ picker.dismiss() }) { Text(if (view.count == 0) "Use scene" else "Keep boxes") }
                 }
-                view.count == 0 -> Text("Tap an object or record the whole scene",Modifier.padding(10.dp),
+                view.count == 0 -> Text("Tap the subject or record the whole scene",Modifier.padding(10.dp),
                     style=MaterialTheme.typography.bodySmall)
                 else -> Row(verticalAlignment=Alignment.CenterVertically) {
                     Text("Box ${view.count}" + if (view.trimmed) " · Trimmed" else "",Modifier.padding(start=10.dp),

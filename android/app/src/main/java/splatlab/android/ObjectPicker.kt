@@ -3,16 +3,19 @@ package splatlab.android
 import com.google.ar.core.*
 import splatlab.ObjectBox
 import splatlab.Vec
-import splatlab.tapDepth
+import splatlab.reliableHitDepth
 import splatlab.Pose as ScanPose
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.*
 
 internal data class BoxView(val outlines: List<FloatArray> = emptyList(), val count: Int = 0,
+    val adding: Boolean = false,
     val widthCm: Int = 0, val trimmed: Boolean = false, val shallow: Boolean = false, val warning: String? = null)
 
 internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
     private val pending = ConcurrentLinkedQueue<Pair<Float,Float>>()
+    private var adding = false
+    fun toggleAdd() { pending.add(-5f to 0f) }
     var distanceCm = 0
         private set
     val boxes = mutableListOf<ObjectBox>()
@@ -32,7 +35,7 @@ internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
         publish(state(emptyList()))
     }
 
-    private fun state(lines: List<FloatArray>) = BoxView(lines,boxes.size,
+    private fun state(lines: List<FloatArray>) = BoxView(lines,boxes.size,adding,
         boxes.lastOrNull()?.widthCm ?: 0,boxes.lastOrNull()?.trimmed == true,boxes.lastOrNull()?.shallow == true,warning)
 
     fun update(frame: Frame, origin: Anchor, pose: ScanPose, raw: Raw?, session: Session, locked: Boolean) {
@@ -41,15 +44,22 @@ internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
             if (locked) continue
             warning = null
             when {
+                x == -5f -> adding = !adding
                 x == -4f -> boxes.lastOrNull()?.let { boxes[boxes.lastIndex] = it.toggleDepth() }
-                x == -3f -> Unit
-                x == -2f -> boxes.removeLastOrNull()
+                x == -3f -> adding = false
+                x == -2f -> { boxes.removeLastOrNull(); adding = false }
                 x == -1f -> boxes.lastOrNull()?.let { boxes[boxes.lastIndex] = it.resized(it.widthCm+y.toInt()) }
-                boxes.size == 4 -> warning = "Four boxes max. Undo or keep these."
+                adding && boxes.size == 4 -> warning = "Four boxes max. Undo or keep these."
                 else -> {
                     val box = raw?.let { place(frame,origin,pose,it,session,x,y) }
                     if (box == null) warning = "No reliable depth here. Move sideways and tap again."
-                    else boxes.add(box)
+                    else {
+                        if (adding || boxes.isEmpty()) boxes.add(box)
+                        else boxes[boxes.lastIndex] = box.resized(boxes.last().widthCm).let {
+                            if (boxes.last().shallow) it.toggleDepth() else it
+                        }
+                        adding = false
+                    }
                 }
             }
         }
@@ -60,13 +70,13 @@ internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
         } ?: 0
         val lens = textureLens(frame.camera,1000,1000)
         val lines = boxes.mapNotNull { box ->
-            val texture = FloatArray(16)
-            for ((i,p) in box.corners().withIndex()) {
+            val texture = FloatArray(18)
+            for ((i,p) in (box.corners()+box.hit).withIndex()) {
                 val (u,v) = lens.project(p,pose) ?: return@mapNotNull null
                 texture[2*i] = (u/1000).toFloat()
                 texture[2*i+1] = (v/1000).toFloat()
             }
-            FloatArray(16).also {
+            FloatArray(18).also {
                 frame.transformCoordinates2d(Coordinates2d.TEXTURE_NORMALIZED,texture,Coordinates2d.VIEW,it)
             }
         }
@@ -81,9 +91,12 @@ internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
         frame.transformCoordinates2d(Coordinates2d.VIEW,floatArrayOf(x,y),Coordinates2d.TEXTURE_NORMALIZED,uv)
         val u = floor(uv[0]*raw.width).toInt()
         val v = floor(uv[1]*raw.height).toInt()
-        val z = tapDepth(u,v,raw.width,raw.height,raw.mm,raw.quality) ?: return null
+        val z = reliableHitDepth(u,v,raw.width,raw.height,raw.mm,raw.quality) ?: return null
         val lens = textureLens(frame.camera,raw.width,raw.height)
-        val hit = lens.unproject(u,v,z/1000.0,pose)
+        // Use the exact tap ray. The integer pixel is only for the depth lookup.
+        val range = z/1000.0
+        val hit = pose.center + pose.rotate(Vec((uv[0]*raw.width-lens.cx)*range/lens.fx,
+            (lens.cy-uv[1]*raw.height)*range/lens.fy,-range))
         val base = origin.pose
         val up = base.inverse().rotateVector(floatArrayOf(0f,1f,0f))
         val world = base.transformPoint(floatArrayOf(hit.x.toFloat(),hit.y.toFloat(),hit.z.toFloat()))

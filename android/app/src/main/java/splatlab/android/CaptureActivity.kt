@@ -115,7 +115,11 @@ class CaptureActivity : ComponentActivity() {
                                     .pointerInput(running,hasFrames,saving,configuring) {
                                         detectTapGestures { point ->
                                             if (!saving && !configuring) {
-                                                if (objectMode && !running && !hasFrames) picker.tap(point.x,point.y)
+                                                if (objectMode && !running && !hasFrames) {
+                                                    overlay = 0
+                                                    renderer?.overlay = 0
+                                                    picker.tap(point.x,point.y)
+                                                }
                                                 else cameraControl(auto = true)
                                             }
                                         }
@@ -216,11 +220,20 @@ class CaptureActivity : ComponentActivity() {
                         getSystemService(CameraManager::class.java).getCameraCharacteristics(session.cameraConfig.cameraId)
                             .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                     }.getOrDefault(false)
-                    session.configure(Config(session).apply {
-                        autoFocus = focusMode == Config.FocusMode.AUTO
+                    val config = Config(session).apply {
                         depthMode = mode
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                    })
+                    }
+                    val defaultFocus = config.focusMode
+                    if (objectMode && !emulatorCamera) config.focusMode = Config.FocusMode.AUTO
+                    try {
+                        session.configure(config)
+                    } catch (e: com.google.ar.core.exceptions.UnsupportedConfigurationException) {
+                        if (config.focusMode == defaultFocus) throw e
+                        config.focusMode = defaultFocus
+                        session.configure(config)
+                    }
+                    autoFocus = session.config.focusMode == Config.FocusMode.AUTO
                     renderer = CameraRenderer(session,mode,recording,
                         { window.decorView.display?.rotation ?: 0 },picker) { text, snapshot, direction ->
                         runOnUiThread {
