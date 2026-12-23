@@ -5,6 +5,7 @@ import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
 import com.google.ar.core.*
 import splatlab.Recording
+import splatlab.keepObjects
 import splatlab.ScanGuide
 import splatlab.ScanMode
 import splatlab.ViewDirection
@@ -30,7 +31,7 @@ internal fun trackingHint(reason: TrackingFailureReason, suggestTorch: Boolean) 
 
 internal class CameraRenderer(
     val session: Session, private val depthMode: Config.DepthMode, val recording: Recording,
-    private val rotation: () -> Int, private val report: (String,CoverageStats,GuideProgress) -> Unit
+    private val rotation: () -> Int, val picker: ObjectPicker, private val report: (String,CoverageStats,GuideProgress) -> Unit
 ) : GLSurfaceView.Renderer {
     val depth = depthMode != Config.DepthMode.DISABLED
     private val guide = ScanGuide(ScanMode.from(recording.mode))
@@ -54,6 +55,7 @@ internal class CameraRenderer(
 
     private val scene by lazy { SimulatedDepth.Raster(160,120) }
     private var rendered: Raw? = null
+    private var pickPose: ScanPose? = null
     private var uploaded: Raw? = null
     private var uploadedMode = -1
     private var anchor: Anchor? = null
@@ -100,7 +102,10 @@ internal class CameraRenderer(
                 vec4 d=texture2D(diagnostic,uv);
                 float t=mode==1 ? d.r : d.g;
                 vec3 tint=vec3(t,1.-abs(2.*t-1.),1.-t);
-                if (mode==3) base=mix(base,d.rgb,d.a);
+                if (mode==4 || mode==5) {
+                    if (mode==5 && d.a>0.1) base=d.rgb;
+                    if (d.a<0.9) base*=0.32;
+                } else if (mode==3) base=mix(base,d.rgb,d.a);
                 else if (mode!=0 && d.a>0.5) base=mix(base,tint,0.72);
                 gl_FragColor=vec4(base,1.);
             }
@@ -143,22 +148,35 @@ internal class CameraRenderer(
         glBindTexture(GL_TEXTURE_EXTERNAL_OES,textures[0])
         glActiveTexture(GL_TEXTURE1)
         glBindTexture(GL_TEXTURE_2D,textures[1])
-        val mode = if (raw == null || (raw.automatic && overlay == 2)) 0 else if (raw.simulatedColors != null && overlay == 0) 3 else overlay
+        val mask = pickPose?.takeIf { !lost && overlay == 0 && picker.boxes.isNotEmpty() && recording.frames.isEmpty() }
+        val mode = if (mask != null && raw != null) {
+            if (raw.simulatedColors != null) 5 else 4
+        } else if (raw == null || (raw.automatic && overlay == 2)) 0 else if (raw.simulatedColors != null && overlay == 0) 3 else overlay
         if (raw != null && mode != 0 && (uploaded !== raw || uploadedMode != mode)) {
             uploaded = raw
             uploadedMode = mode
             if (diagnostic.capacity() < raw.mm.size*4) diagnostic = ByteBuffer.allocateDirect(raw.mm.size*4)
             val pixels = diagnostic
             pixels.clear()
+            val lens = if (mask != null) textureLens(frame.camera,raw.width,raw.height) else null
             for (i in raw.mm.indices) {
-                if (mode == 3) {
+                if (mode == 3 || mode == 5) {
                     val rgb = raw.simulatedColors!![i]
                     pixels.put((rgb shr 16).toByte()).put((rgb shr 8).toByte()).put(rgb.toByte())
                 } else {
                     pixels.put((raw.mm[i]/16).coerceAtMost(255).toByte())
                     pixels.put(raw.quality[i]).put(0)
                 }
-                pixels.put(if (raw.mm[i] == 0) 0 else -1)
+                val alpha: Byte = when {
+                    raw.mm[i] == 0 -> 0
+                    lens == null || mask == null -> -1
+                    raw.mm[i] !in 150..8000 || raw.quality[i].toInt() == 0 -> 100
+                    else -> {
+                        val point = lens.unproject(i%raw.width,i/raw.width,raw.mm[i]/1000.0,mask)
+                        if (picker.boxes.any { it.contains(point) }) -1 else 100
+                    }
+                }
+                pixels.put(alpha)
             }
             pixels.flip()
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,raw.width,raw.height,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels)
@@ -209,6 +227,7 @@ internal class CameraRenderer(
             val camera = frame.camera
             if (camera.trackingState != TrackingState.TRACKING ||
                 anchor?.trackingState?.let { it != TrackingState.TRACKING } == true) {
+                if (picker.active) picker.lost()
                 rendered = null
                 draw(frame,null)
                 if (running && !lost && recording.frames.isNotEmpty()) recording.gaps++
@@ -228,7 +247,8 @@ internal class CameraRenderer(
                 val measured = if (depth) readDepth(frame,depthMode == Config.DepthMode.AUTOMATIC) else null
                 rendered = measured ?: trackingDepth(frame)
             }
-            if (recording.simulated || (running && !recording.full)) {
+            var missed = false
+            if (picker.active || recording.simulated || (running && !recording.full)) {
                 val origin = anchor ?: session.createAnchor(camera.pose).also { anchor = it }
                 val relative = origin.pose.inverse().compose(camera.pose)
                 val pose = ScanPose(relative.rotationQuaternion.map { it.toDouble() },
@@ -237,9 +257,14 @@ internal class CameraRenderer(
                     SimulatedDepth.render(textureLens(camera,scene.width,scene.height),pose,scene)
                     rendered = Raw(scene.width,scene.height,frame.timestamp,scene.mm,scene.confidence,scene.colors)
                 }
-                if (running && recording.accepts(frame.timestamp,pose) &&
+                pickPose = pose
+                if (picker.active) picker.update(frame,origin,pose,rendered,session,recording.frames.isNotEmpty())
+                if (running && !picker.blocked && recording.accepts(frame.timestamp,pose) &&
                     guide.wants(recording.frames.lastOrNull()?.scanFromCameraGL,pose,view)) {
-                    captureSample(frame,pose,recording.frames.size+1,rendered)?.let { sample ->
+                    val capture = captureSample(frame,pose,recording.frames.size+1,rendered)
+                    val selected = capture?.keepObjects(picker.boxes)
+                    missed = selected == null && picker.boxes.isNotEmpty()
+                    selected?.let { sample ->
                         recording.append(sample)
                         guide.captured(view)
                         coverage.add(sample)
@@ -249,6 +274,7 @@ internal class CameraRenderer(
             }
             draw(frame,rendered)
             val hint = when {
+                missed -> "Keep the box in view and move slowly for depth"
                 recording.full -> "Frame limit reached · Save scan"
                 !running -> "Tracking ready · ${guide.mode.title}"
                 showCoverage && overlay == 0 && stats.samples > 0 && dots == null -> "Dot display unavailable on this device"

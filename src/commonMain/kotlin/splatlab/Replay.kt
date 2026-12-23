@@ -48,7 +48,7 @@ data class Depth(val timestampNs: String, val file: String, val confidence: Stri
 data class Frame(val frameId: Int, val segment: Int, val timestampNs: String,
                  val cameraId: String, val tracking: String, val rgb: String,
                  val imageSize: List<Int>, val intrinsicsPx: Lens,
-                 val scanFromCameraGL: Pose, val depth: Depth?)
+                 val scanFromCameraGL: Pose, val depth: Depth?, val objectCrop: Boolean = false)
 
 data class Sample(val frame: Frame, val colors: IntArray, val mm: IntArray, val confidence: ByteArray)
 data class Point(val position: Vec, val rgb: Int)
@@ -101,8 +101,8 @@ class Replay(val source: FrameSource, private val maxPoints: Int = 150_000) {
                 count++
                 total += quality
                 val p = f.intrinsicsPx.unproject(i % width, i / width, sample.mm[i]/1000.0, f.scanFromCameraGL)
-                // First observation wins in each 10 mm cell, in frame and raster order.
-                val cell = Cell((p.x*100).roundToInt(), (p.y*100).roundToInt(), (p.z*100).roundToInt())
+                val resolution = if (f.objectCrop) 250 else 100
+                val cell = Cell((p.x*resolution).roundToInt(), (p.y*resolution).roundToInt(), (p.z*resolution).roundToInt())
                 if (cells.size < maxPoints) cells.getOrPut(cell) { Point(p, sample.colors[i]) }
             }
         }

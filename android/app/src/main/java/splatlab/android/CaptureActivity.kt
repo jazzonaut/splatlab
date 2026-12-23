@@ -5,7 +5,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -94,6 +95,9 @@ class CaptureActivity : ComponentActivity() {
         }
     }
 
+    private var selection by mutableStateOf(BoxView())
+    private val picker = ObjectPicker { view -> runOnUiThread { selection = view } }
+    private val objectMode by lazy { ScanMode.from(recording.mode) in listOf(ScanMode.PARTIAL,ScanMode.FULL) }
     private var hasFrames by mutableStateOf(false)
     private val recording by lazy { Recording(intent.getStringExtra("mode") ?: "Free",
         emulatorCamera && intent.getBooleanExtra("simulate",false)) }
@@ -108,9 +112,15 @@ class CaptureActivity : ComponentActivity() {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             preview?.let { surface ->
                                 AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize()
-                                    .clickable(enabled = !saving && !configuring, onClickLabel = "Enable autofocus") {
-                                        cameraControl(auto = true)
+                                    .pointerInput(running,hasFrames,saving,configuring) {
+                                        detectTapGestures { point ->
+                                            if (!saving && !configuring) {
+                                                if (objectMode && !running && !hasFrames) picker.tap(point.x,point.y)
+                                                else cameraControl(auto = true)
+                                            }
+                                        }
                                     })
+                                if (objectMode) SelectionOverlay(selection,picker,!hasFrames && !running && !saving)
                                 Row(Modifier.align(Alignment.TopCenter).padding(8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilledTonalButton({ cameraControl(auto = !autoFocus) },enabled = !configuring && !saving) {
@@ -126,7 +136,7 @@ class CaptureActivity : ComponentActivity() {
                                 }
                                 if (stats.frames > 0) {
                                     LiveStats(stats,progress,ScanMode.from(recording.mode),coverage && overlay == 0,Modifier.align(Alignment.BottomCenter).padding(10.dp))
-                                } else if (!autoFocus && !running && !saving) {
+                                } else if (!objectMode && !autoFocus && !running && !saving) {
                                     Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp),
                                         shape = MaterialTheme.shapes.medium,color = labColors.surface.copy(alpha=.85f)) {
                                         Text("Center your subject and tap for autofocus",Modifier.padding(8.dp),
@@ -149,12 +159,13 @@ class CaptureActivity : ComponentActivity() {
                                     renderer?.overlay = 0
                                     renderer?.showCoverage = coverage
                                 },{ Text("Coverage") })
+                                GuideButton { running = false; renderer?.running = false }
                             }
                         }
                         Text(if (saving) "Saving locally…" else status, minLines = 3,
                             style = MaterialTheme.typography.bodyMedium)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                            Button(enabled = preview != null && !saving, onClick = {
+                            Button(enabled = preview != null && !saving && (running || selection.warning == null), onClick = {
                                 running = !running
                                 renderer?.running = running
                             }) { Text(if (running) "Pause" else "Record") }
@@ -211,8 +222,9 @@ class CaptureActivity : ComponentActivity() {
                         updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                     })
                     renderer = CameraRenderer(session,mode,recording,
-                        { window.decorView.display?.rotation ?: 0 }) { text, snapshot, direction ->
+                        { window.decorView.display?.rotation ?: 0 },picker) { text, snapshot, direction ->
                         runOnUiThread {
+                            if (picker.blocked && running) { running = false; renderer?.running = false }
                             progress = direction
                             stats = snapshot
                             hasFrames = snapshot.frames > 0

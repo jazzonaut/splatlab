@@ -45,8 +45,8 @@ private class Seed {
 }
 
 // Merge the entire grid when full so later camera views still contribute.
-private class MobileGrid {
-    var size = .025
+private class MobileGrid(cropped: Boolean = false) {
+    var size = if (cropped) .005 else .025
     var cells = linkedMapOf<Voxel,Seed>()
 
     private fun cell(p: Vec): Seed {
@@ -118,7 +118,9 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     require(frames.all { it.tracking == "TRACKING" && it.segment == 0 && it.imageSize.max() <= 320 }) {
         "Choose a single tracked scan."
     }
-    val grid = MobileGrid()
+    val cropped = frames.first().objectCrop
+    require(frames.all { it.objectCrop == cropped })
+    val grid = MobileGrid(cropped)
     val training = mutableListOf<MobileView>()
     val validation = mutableListOf<MobileView>()
     val seen = mutableSetOf<String>()
@@ -143,6 +145,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
             if (depth != null && seen.add(depth.timestampNs)) grid.add(sample)
         }
     }
+    require(!cropped || grid.cells.size >= 32) { "Too few points in the box. Reposition it or improve lighting and try again." }
     val geometry = when {
         simulated -> SimulatedDepth.SOURCE
         grid.cells.size < 32 -> {
@@ -151,7 +154,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
             "multi-view-rgb"
         }
         frames.any { it.depth?.source == "arcore-features" } -> {
-            if (grid.cells.size < 500) {
+            if (!cropped && grid.cells.size < 500) {
                 estimatePhotoDepth(source,frames.indices.filterNot { it in holdout },{ progress(-1) },grid::add)
             }
             "arcore-tracking-and-depth"
@@ -232,7 +235,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
 
 /** Single-worker preview. Inputs are append-only snapshots taken on the capture thread. */
 internal class LiveReconstruction {
-    private val grid = MobileGrid()
+    private lateinit var grid: MobileGrid
     private val seen = mutableSetOf<Long>()
     private var processed = 0
     private var matched = 0
@@ -240,6 +243,9 @@ internal class LiveReconstruction {
 
     fun update(samples: List<Sample>, checkActive: () -> Unit): SplatModel? {
         require(samples.size in processed..32)
+        if (samples.isEmpty()) return null
+        val cropped = samples.first().frame.objectCrop
+        if (processed == 0) grid = MobileGrid(cropped)
         var changed = false
         while (processed < samples.size) {
             checkActive()
@@ -252,7 +258,7 @@ internal class LiveReconstruction {
         }
         // Estimate a small recent window for photo-only captures. Do not mix
         // repeated photo matches into the incremental sensor grid.
-        if (grid.cells.size < 32 && samples.size >= 4 && matched != samples.size) {
+        if (!cropped && grid.cells.size < 32 && samples.size >= 4 && matched != samples.size) {
             val photos = samples.takeLast(6)
             val source = object : FrameSource {
                 override val frames = photos.map { it.frame }

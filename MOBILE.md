@@ -2,6 +2,17 @@
 
 [Download the latest signed APK](https://github.com/jazzonaut/splatlab/releases/latest) from the release assets. Choose the file named `splatlab-<build number>.apk`. Android 8 or later is required. Camera capture depends on ARCore support. Replay and PLY viewing work without camera access.
 
+## Select objects before recording
+
+Open **Guide** from the library or camera for instructions. Reading the guide pauses capture. Tap **Record** to resume.
+
+1. Choose **Partial object** or **Full object**. Use steady, diffuse light. Keep the subject still and include nearby texture for tracking.
+2. Before recording, tap the center of the subject. For a cup, tap the printed front. Move sideways slowly and try again if depth is missing. **Use scene** dismisses a failed pick when no boxes exist.
+3. Fit the mint box with **−** and **+**. Include the handle. In RGB mode, the bright areas show what the app can keep. Try **Shallow** to halve the box depth if you only want the front. Tap to add up to four boxes. **Undo** removes the newest box. **Trimmed** means the app raised the lower edge above a detected horizontal plane.
+4. Tap **Record** to lock the selection with the first saved frame. Check **3D preview** and move around the object. Save, reopen the scan and tap **Reconstruct**.
+
+Boxes stay fixed in 3D. They include other geometry inside their boundaries. Object capture needs depth and discards samples outside the boxes, including RGB pixels, which are saved black. The live camera still shows the whole scene for tracking. A missing or inaccurate depth reading can leave holes. Skip selection to capture the whole scene or use photo matching. **Surface** and **Free** always capture the scene.
+
 ## Choose scan mode
 
 - **Surface** guides a sideways sweep across a flat subject.
@@ -9,7 +20,7 @@
 - **Full object** shows a 24-segment ring of captured camera directions. Walk around a stationary subject, keeping it centered, then change height for tilted views. Gaps in the ring suggest directions to revisit.
 - **Free** keeps the original unstructured capture mode.
 
-In **0.7.0**, tap **3D preview** on the camera screen and start recording. Drag the inset to orbit and pinch to zoom. Check for gaps from the angles you care about. You can pause recording to inspect the draft, then resume to fill gaps. Tap **3D preview** again to hide it.
+Tap **3D preview** on the camera screen and start recording. Drag the inset to orbit and pinch to zoom. Check for gaps from the angles you care about. You can pause recording to inspect the draft, then resume to fill gaps. Tap **3D preview** again to hide it.
 
 The draft uses depth or tracking landmarks as they arrive. With too few points, it tries matching the latest four to six overlapping photos. Move sideways slowly, keeping textured details in view. The camera point counter excludes photo estimates. The inset can keep the last successful view if matching fails. Save the scan and tap **Reconstruct** for the full fit and export.
 

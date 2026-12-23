@@ -62,13 +62,26 @@ In any scan mode, tap **Record**. **Coverage** starts on in RGB view. Switch it 
 - **Green** means another depth observation saw that area from a direction at least 5° away from its first usable view.
 - **Red** marks only weak readings so far. Try more light and a slower pass. No dot means no sample is shown there.
 
-The percentage is the fraction of sampled areas with multiple angles. It can drop as you reveal new areas. It does not measure object completeness. Stop when you have covered the part you want. A one-sided scan is fine. The overlay samples 4 cm cells from 15 cm to 8 m, with at most 16,000 dots. Values below 64 out of 255 count as weak. Automatic depth has no confidence map and uses all valid estimates. Depth noise, sparse landmarks and tracking drift can affect the estimate. Dots hide when tracking pauses.
+The percentage is the fraction of sampled areas with multiple angles. It can drop as you reveal new areas. It does not measure object completeness. Stop when you have covered the part you want. A one-sided scan is fine. The overlay samples 4 cm scene cells or 8 mm object cells from 15 cm to 8 m, with at most 16,000 dots. Values below 64 out of 255 count as weak. Automatic depth has no confidence map and uses all valid estimates. Depth noise, sparse landmarks and tracking drift can affect the estimate. Dots hide when tracking pauses.
 
 **Span** is the largest distance between recorded camera positions. Without live samples the guide instead tracks sideways travel relative to the starting camera direction. The 10 cm target is a starting suggestion for photo matching. Capture at least four overlapping views with visible detail and try **Reconstruct** after saving.
 
+## Select objects before recording
+
+Open **Guide** from the library or camera for instructions. Reading the guide pauses capture. Tap **Record** to resume.
+
+1. Choose **Partial object** or **Full object**. Use steady, diffuse light. Keep the subject still and include nearby texture for tracking.
+2. Before recording, tap the center of the subject. For a cup, tap the printed front. Move sideways slowly and try again if depth is missing. **Use scene** dismisses a failed pick when no boxes exist.
+3. Fit the mint box with **−** and **+**. Include the handle. In RGB mode, the bright areas show what the app can keep. Try **Shallow** to halve the box depth if you only want the front. Tap to add up to four boxes. **Undo** removes the newest box. **Trimmed** means the app raised the lower edge above a detected horizontal plane.
+4. Tap **Record** to lock the selection with the first saved frame. Check **3D preview** and move around the object. Save, reopen the scan and tap **Reconstruct**.
+
+Boxes stay fixed in 3D. They include other geometry inside their boundaries. Object capture needs depth and discards samples outside the boxes, including RGB pixels, which are saved black. The live camera still shows the whole scene for tracking. A missing or inaccurate depth reading can leave holes. Skip selection to capture the whole scene or use photo matching. **Surface** and **Free** always capture the scene.
+
+Object scans use an 8 mm coverage grid and a 4 mm replay grid. The mobile splat grid starts at 5 mm and expands as needed to stay under the 8,192 splat limit. These spacings do not guarantee sensor accuracy. Cropped frames set the optional `objectCrop` flag.
+
 ## Reconstruct inside SplatLab
 
-In **0.7.0**, tap **3D preview** on the camera screen and start recording. Drag the inset to orbit and pinch to zoom. Check for gaps from the angles you care about. You can pause recording to inspect the draft, then resume to fill gaps. Tap **3D preview** again to hide it.
+Tap **3D preview** on the camera screen and start recording. Drag the inset to orbit and pinch to zoom. Check for gaps from the angles you care about. You can pause recording to inspect the draft, then resume to fill gaps. Tap **3D preview** again to hide it.
 
 The draft uses depth or tracking landmarks as they arrive. With too few points, it tries matching the latest four to six overlapping photos. Move sideways slowly, keeping textured details in view. The camera point counter excludes photo estimates. The inset can keep the last successful view if matching fails. Save the scan and tap **Reconstruct** for the full fit and export.
 
@@ -122,7 +135,7 @@ Drag to orbit. Pinch or use **−** and **+** to zoom. **Reset** restores the st
 ### Capture a short scan
 
 1. On a device with Google Play Services for AR, tap **Choose scan mode** and select a mode. Allow camera access. The first ARCore installation may need a connection.
-   Center your subject and tap the preview to request continuous autofocus. The focus button switches between automatic and fixed focus. ARCore chooses the focus area. Some cameras ignore focus changes. Tap **Torch off** to illuminate the scene if the active camera supports flash.
+   Use the focus button to request continuous autofocus. The focus button switches between automatic and fixed focus. ARCore chooses the focus area. Some cameras ignore focus changes. Tap **Torch off** to illuminate the scene if the active camera supports flash.
 2. Wait for tracking, tap **Record** and move slowly. Follow the guidance for the selected mode. **Pause** stops recording while tracking continues. If tracking drops, frame capture waits and resumes automatically. Add light, include textured edges or printed details around the object, and return slowly to a previously tracked view.
 3. Tap **View** to cycle between RGB, depth and confidence. Color ramps from blue to red with increasing distance or confidence. Regions without depth show the original camera image. The app requests automatic depth where supported and uses it when raw samples are sparse or missing. If depth images are unavailable, the app projects visible ARCore landmarks onto the camera image. These sparse samples are marked `arcore-features` and carry tracking confidence. Automatic depth has no measured confidence map. In this case Confidence shows RGB with an explanation. In exported frames, `depth.source` is `arcore-automatic` for full depth and the confidence bytes are a binary validity mask.
 4. Tap **Save scan** before leaving. Recording stops at 32 accepted frames. Unsaved frames live in memory. Saved scans stay in private app storage.
@@ -130,7 +143,7 @@ Drag to orbit. Pinch or use **−** and **+** to zoom. **Reset** restores the st
 
 To replay on Windows, extract the ZIP into a new directory and set `SPLATLAB_SCAN` as above. For COLMAP use `sparse/0` as the model path and `capture/rgb` as the image path. This pose-only model has no matches or triangulated points.
 
-The prototype keeps up to 150,000 occupied 10 mm cells per replay and stores registered color frames up to 320 × 240 pixels. A tracking gap pauses ingestion until the original anchor tracks again. Frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells, not the percentage of the scene scanned.
+The prototype keeps up to 150,000 occupied cells per replay (10 mm for scenes and 4 mm for selected objects) and stores registered color frames up to 320 × 240 pixels. A tracking gap pauses ingestion until the original anchor tracks again. Frame selection requires 400 ms and either 3 cm of translation or about 5 degrees of rotation. The point count describes occupied cells.
 
 ### Test tracking without a phone
 

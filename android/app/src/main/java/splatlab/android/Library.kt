@@ -78,6 +78,7 @@ internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, set
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ic_splatlab),null,Modifier.size(38.dp))
             Text("SplatLab",Modifier.weight(1f).padding(start=6.dp),fontSize=25.sp,fontWeight=FontWeight.Bold)
+            GuideButton()
             BadgedBox(badge = { if (update) Badge(containerColor=mint) }) {
                 IconButton(settings) {
                     Icon(painterResource(R.drawable.tune),"Settings")

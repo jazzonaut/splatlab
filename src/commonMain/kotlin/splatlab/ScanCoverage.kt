@@ -32,7 +32,7 @@ internal data class CoverageStats(val frames: Int, val points: Int, val samples:
     val percent get() = if (samples == 0) null else (100.0*multiple/samples).roundToInt()
 }
 
-/** One dot per 4 cm cell. Thin by a stable hash to sample the entire path on large scans. */
+/** One dot per 4 cm scene cell or 8 mm object cell. Thin by a stable hash to sample the entire path on large scans. */
 internal class ScanCoverage(private val limit: Int = MAX_DOTS) {
     init { require(limit in 1..MAX_DOTS) }
     private val cells = mutableMapOf<Long,CoveragePoint>()
@@ -65,7 +65,8 @@ internal class ScanCoverage(private val limit: Int = MAX_DOTS) {
         val stamp = frame.depth?.timestampNs?.toLong() ?: return
         if (!stamps.add(stamp)) return
         val w = frame.imageSize[0]
-        fun index(x: Double) = floor(x*25).toLong() and 0x1fffffL
+        val resolution = if (frame.objectCrop) 125 else 25
+        fun index(x: Double) = floor(x*resolution).toLong() and 0x1fffffL
         for (i in sample.mm.indices) {
             val quality = sample.confidence[i].toInt() and 255
             if (quality == 0 || sample.mm[i] !in 150..8000) continue
