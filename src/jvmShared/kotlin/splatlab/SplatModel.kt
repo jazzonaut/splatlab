@@ -13,6 +13,28 @@ class SplatModel private constructor(val data: FloatArray, val center: FloatArra
         const val STRIDE = 16
         const val LIMIT = 16384
 
+        // Build an immutable viewer snapshot without writing a temporary PLY.
+        internal fun isotropic(points: List<Vec>, colors: DoubleArray, alpha: Double, sizes: DoubleArray): SplatModel {
+            require(points.size in 1..LIMIT)
+            val data = FloatArray(points.size*STRIDE)
+            val lo = FloatArray(3) { Float.POSITIVE_INFINITY }
+            val hi = FloatArray(3) { Float.NEGATIVE_INFINITY }
+            points.forEachIndexed { id,p ->
+                val base = id*STRIDE
+                data[base] = p.x.toFloat()
+                data[base+1] = p.y.toFloat()
+                data[base+2] = p.z.toFloat()
+                for (i in 0..2) {
+                    lo[i] = min(lo[i],data[base+i])
+                    hi[i] = max(hi[i],data[base+i])
+                    data[base+3+4*i] = sizes[id].toFloat()
+                    data[base+12+i] = colors[3*id+i].toFloat()
+                }
+                data[base+15] = alpha.toFloat()
+            }
+            return framed(data,lo,hi)
+        }
+
         fun read(input: InputStream): SplatModel {
             val stream = input.buffered()
             var remaining = 8192
@@ -84,6 +106,10 @@ class SplatModel private constructor(val data: FloatArray, val center: FloatArra
                 axis(2,k*(x*z+w*y),k*(y*z-w*x),1-k*(x*x+y*y))
             }
             require(stream.read() == -1) { "Unexpected data after splats" }
+            return framed(data,lo,hi)
+        }
+
+        private fun framed(data: FloatArray, lo: FloatArray, hi: FloatArray): SplatModel {
             val center = FloatArray(3) { (lo[it]+hi[it])*0.5f }
             val extent = (0..2).maxOf { hi[it]-lo[it] }
             return SplatModel(data,center,if (extent > 0) extent/2 else 1f)

@@ -11,13 +11,14 @@ import splatlab.SplatModel
 
 internal data class Orbit(val yaw: Float = 0f, val pitch: Float = 0f, val zoom: Float = 1f)
 
-internal class SplatRenderer(private val model: SplatModel, private val failed: () -> Unit) : GLSurfaceView.Renderer {
+internal class SplatRenderer(model: SplatModel, private val failed: () -> Unit) : GLSurfaceView.Renderer {
+    @Volatile var model = model
     @Volatile var orbit = Orbit()
     private var program = 0
     private var width = 1
     private var height = 1
-    private val order = LongArray(model.count)
-    private val buffer = ByteBuffer.allocateDirect(model.data.size*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val order = LongArray(SplatModel.LIMIT)
+    private val buffer = ByteBuffer.allocateDirect(SplatModel.LIMIT*SplatModel.STRIDE*4).order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         program = 0
@@ -66,21 +67,22 @@ internal class SplatRenderer(private val model: SplatModel, private val failed: 
     override fun onDrawFrame(gl: GL10?) {
         glClear(GL_COLOR_BUFFER_BIT)
         if (program == 0) return
+        val model = this.model
         val camera = orbit
         val cy = cos(camera.yaw); val sy = sin(camera.yaw)
         val cp = cos(camera.pitch); val sp = sin(camera.pitch)
         val back = floatArrayOf(sy*cp,sp,cy*cp)
         // Sort by camera-space Z, far to near. Pack a sortable float and a stable index.
         val data = model.data
-        for (i in order.indices) {
+        for (i in 0 until model.count) {
             val j = i*SplatModel.STRIDE
             val bits = (data[j]*back[0]+data[j+1]*back[1]+data[j+2]*back[2]).toBits()
             val key = bits xor ((bits shr 31) and Int.MAX_VALUE)
             order[i] = (key.toLong() shl 32) or i.toLong()
         }
-        order.sort()
+        order.sort(0,model.count)
         buffer.clear()
-        for (item in order) buffer.put(data,item.toInt()*SplatModel.STRIDE,SplatModel.STRIDE)
+        for (i in 0 until model.count) buffer.put(data,order[i].toInt()*SplatModel.STRIDE,SplatModel.STRIDE)
         buffer.flip()
         glBufferData(GL_ARRAY_BUFFER,data.size*4,buffer,GL_STREAM_DRAW)
         fun uniform(name: String) = glGetUniformLocation(program,name)

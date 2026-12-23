@@ -17,6 +17,9 @@ class MobileTrainingTest {
         }
         val file = Files.createTempFile("photo-scan",".ply").toFile()
         try {
+            val preview = LiveReconstruction()
+            assertNull(preview.update(List(3,scan::read)) {})
+            assertTrue(assertNotNull(preview.update(List(6,scan::read)) {}).count > 500)
             val result = trainMobile(scan,false,file,1) {}
             assertEquals("multi-view-rgb",result.geometry)
             val model = file.inputStream().use { SplatModel.read(it) }
@@ -41,11 +44,41 @@ class MobileTrainingTest {
         val file = Files.createTempFile("mobile",".ply").toFile()
         try {
             val result = trainMobile(mixed,false,file,3) {}
+            assertTrue(result.bestMse <= result.fixedMse)
+            assertFalse(result.adaptive)
             assertTrue(result.count in 32..8192)
             assertTrue(result.bestMse <= result.initialMse)
             assertTrue(result.pass in 0..3)
             assertEquals(result.count,file.inputStream().use { SplatModel.read(it).count })
             assertTrue(file.inputStream().bufferedReader().use { it.readLinesHeader() }.contains("arcore-raw"))
+        } finally { file.delete() }
+    }
+
+    @Test fun liveModelUpdatesWithoutChangingPriorSnapshots() {
+        val orbit = orbitRecording()
+        val preview = LiveReconstruction()
+        val first = assertNotNull(preview.update(List(1,orbit::read)) {})
+        val saved = first.data.copyOf()
+        val next = assertNotNull(preview.update(List(8,orbit::read)) {})
+        assertTrue(next.count > first.count)
+        assertContentEquals(saved,first.data)
+        assertSame(next,preview.update(List(8,orbit::read)) {})
+        assertTrue(next.data.all { it.isFinite() })
+        assertTrue((0 until next.count).map { next.data[it*16+3] }.distinct().size > 1)
+    }
+
+    @Test fun previewMatchesBestSavedModel() {
+        val file = Files.createTempFile("adaptive",".ply").toFile()
+        try {
+            var best: SplatModel? = null
+            val result = trainMobile(orbitRecording(2),true,file,3,preview={ best = it }) {}
+            assertTrue(result.adaptive && result.bestMse < result.fixedMse)
+            assertTrue(result.bestMse <= result.fixedMse)
+            assertEquals(result.adaptive,result.bestMse < result.fixedMse)
+            val saved = file.inputStream().use { SplatModel.read(it) }
+            val live = assertNotNull(best)
+            assertEquals(saved.count,live.count)
+            assertTrue(saved.data.indices.all { kotlin.math.abs(saved.data[it]-live.data[it]) < 1e-5f })
         } finally { file.delete() }
     }
 

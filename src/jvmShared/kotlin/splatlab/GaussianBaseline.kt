@@ -11,7 +11,8 @@ private const val SH0 = .28209479177387814
 
 /** Fixed isotropic Gaussians. Only the degree-zero RGB coefficients are learned. */
 internal class GaussianBaseline(val centers: List<Vec>, private val sigma: Double = SIGMA,
-                                private val depthSource: String = SimulatedDepth.SOURCE) {
+                                private val depthSource: String = SimulatedDepth.SOURCE,
+                                private val sizes: DoubleArray? = null) {
     private val colors = DoubleArray(3*centers.size) { .5 }
 
     fun initialize(id: Int, r: Double, g: Double, b: Double) {
@@ -34,8 +35,9 @@ internal class GaussianBaseline(val centers: List<Vec>, private val sigma: Doubl
         }.sortedBy { it.z }
         val remaining = DoubleArray(w*h) { 1.0 }
         for ((id,u,v,z) in visible) {
-            val sx = max(.5,fx*sigma/z)
-            val sy = max(.5,fy*sigma/z)
+            val radius = sizes?.get(id) ?: sigma
+            val sx = max(.5,fx*radius/z)
+            val sy = max(.5,fy*radius/z)
             val xs = max(0,ceil(u-3*sx).toInt())..min(w-1,floor(u+3*sx).toInt())
             val ys = max(0,ceil(v-3*sy).toInt())..min(h-1,floor(v+3*sy).toInt())
             for (y in ys) for (x in xs) {
@@ -79,6 +81,13 @@ internal class GaussianBaseline(val centers: List<Vec>, private val sigma: Doubl
         mass.fill(0.0)
     }
 
+    fun resized(scales: DoubleArray): GaussianBaseline {
+        require(scales.size == centers.size)
+        return GaussianBaseline(centers,sigma,depthSource,scales).also { colors.copyInto(it.colors) }
+    }
+
+    fun snapshot() = SplatModel.isotropic(centers,colors,OPACITY,sizes ?: DoubleArray(centers.size) { sigma })
+
     fun save(file: File) {
         val fields = "x y z nx ny nz f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split(" ")
         file.outputStream().buffered().use { out ->
@@ -98,7 +107,7 @@ internal class GaussianBaseline(val centers: List<Vec>, private val sigma: Doubl
                 repeat(3) { row.putFloat(0f) }
                 repeat(3) { row.putFloat(((colors[3*id+it]-.5)/SH0).toFloat()) }
                 row.putFloat(ln(OPACITY/(1-OPACITY)).toFloat())
-                repeat(3) { row.putFloat(ln(sigma).toFloat()) }
+                repeat(3) { row.putFloat(ln(sizes?.get(id) ?: sigma).toFloat()) }
                 row.putFloat(1f)
                 repeat(3) { row.putFloat(0f) }
                 out.write(row.array())

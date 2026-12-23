@@ -39,6 +39,9 @@ internal class CameraRenderer(
     private var dots: CoverageRenderer? = null
     @Volatile var showCoverage = true
     private fun status(text: String) = report(text,stats,guide.progress)
+    @Volatile var previewSink: ((List<splatlab.Sample>) -> Unit)? = null
+    private var sent = 0
+    private var previousSink: ((List<splatlab.Sample>) -> Unit)? = null
     @Volatile var running = false
     @Volatile var suggestTorch = false
     @Volatile var overlay = 0
@@ -185,6 +188,16 @@ internal class CameraRenderer(
                 orientation = angle
             }
             pendingConfig.getAndSet(null)?.invoke(session.config)
+            // Snapshot only the immutable samples, never share the mutable recording.
+            val sink = previewSink
+            if (sink != previousSink) {
+                sent = 0
+                previousSink = sink
+            }
+            if (sink != null && sent != recording.frames.size) {
+                sent = recording.frames.size
+                sink(List(sent,recording::read))
+            }
             val frame = session.update()
             if (frame.timestamp == 0L) return
             val tick = frame.timestamp-lastCheck >= 150_000_000L

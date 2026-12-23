@@ -238,8 +238,13 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     val image = remember(index) {
                         BitmapFactory.decodeFile(folder.resolve(frames[index].rgb).path).asImageBitmap()
                     }
-                    Image(image,"Camera frame",Modifier.fillMaxWidth().height(220.dp))
-                    if (frames.size > 1) Slider(index.toFloat(),{ index = it.toInt() },
+                    val live = trainer.preview
+                    if (live != null) {
+                        PreviewOrbit(androidx.compose.ui.platform.LocalContext.current as ComponentActivity,
+                            live,Modifier.fillMaxWidth().height(220.dp))
+                        Text("Best so far · ${live.count} splats · Drag to orbit",style=MaterialTheme.typography.bodySmall)
+                    } else Image(image,"Camera frame",Modifier.fillMaxWidth().height(220.dp))
+                    if (live == null && frames.size > 1) Slider(index.toFloat(),{ index = it.toInt() },
                         valueRange = 0f..frames.lastIndex.toFloat(),steps = frames.size-2)
                     if (frames.size >= 4) ReconstructionControls(folder,trainer,replay.points.isNotEmpty(),open,export)
                     else Text("Reconstruction needs at least four tracked views.")

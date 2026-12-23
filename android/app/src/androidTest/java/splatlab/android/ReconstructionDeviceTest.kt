@@ -40,7 +40,8 @@ class ReconstructionDeviceTest {
             if (cpu) {
                 assertEquals("cpu",meta.getString("engine"))
                 assertEquals(3,meta.getInt("totalSteps"))
-                assertTrue(meta.getDouble("bestMse") <= meta.getDouble("initialMse"))
+                assertTrue(meta.getDouble("bestMse") <= meta.getDouble("fixedMse"))
+                assertTrue(meta.getDouble("fixedMse") <= meta.getDouble("initialMse"))
             } else {
                 assertEquals(200,meta.getInt("totalSteps"))
                 assertTrue(meta.getInt("step") in listOf(100,200))

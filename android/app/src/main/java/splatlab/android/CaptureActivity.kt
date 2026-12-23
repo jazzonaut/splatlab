@@ -51,6 +51,7 @@ class CaptureActivity : ComponentActivity() {
     private var status by mutableStateOf("Starting ARCore…")
     private var running by mutableStateOf(false)
     private var saving by mutableStateOf(false)
+    private var showPreview by mutableStateOf(false)
     private var coverage by mutableStateOf(true)
     private var progress by mutableStateOf(GuideProgress())
     private var stats by mutableStateOf(CoverageStats(0,0,0,0,0))
@@ -120,6 +121,9 @@ class CaptureActivity : ComponentActivity() {
                                         Text(if (torch) "Torch on" else "Torch off")
                                     }
                                 }
+                                if (showPreview && !saving) renderer?.let {
+                                    CapturePreview(it,Modifier.align(Alignment.TopEnd).padding(top=64.dp,end=10.dp).width(138.dp))
+                                }
                                 if (stats.frames > 0) {
                                     LiveStats(stats,progress,ScanMode.from(recording.mode),coverage && overlay == 0,Modifier.align(Alignment.BottomCenter).padding(10.dp))
                                 } else if (!autoFocus && !running && !saving) {
@@ -149,7 +153,7 @@ class CaptureActivity : ComponentActivity() {
                         }
                         Text(if (saving) "Saving locally…" else status, minLines = 3,
                             style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
                             Button(enabled = preview != null && !saving, onClick = {
                                 running = !running
                                 renderer?.running = running
@@ -157,6 +161,7 @@ class CaptureActivity : ComponentActivity() {
                             OutlinedButton(enabled = hasFrames && !saving, onClick = ::save) {
                                 Text("Save scan")
                             }
+                            FilterChip(showPreview,{ showPreview = !showPreview },{ Text("3D preview") },enabled = preview != null && !saving)
                         }
                     }
                     if (discard) AlertDialog(onDismissRequest = { discard = false },

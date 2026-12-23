@@ -4,7 +4,8 @@ import java.io.File
 import kotlin.math.*
 
 private data class MobileView(val frame: Frame, val target: DoubleArray)
-internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String)
+internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String,
+                                 val adaptive: Boolean, val fixedMse: Double)
 
 // Reduce rasterization cost while preserving pixel-center calibration.
 private fun trainingView(sample: Sample, simulated: Boolean): MobileView {
@@ -53,6 +54,38 @@ private class MobileGrid {
         return cells.getOrPut(Voxel(index(p.x),index(p.y),index(p.z))) { Seed() }
     }
 
+    fun model(source: String): GaussianBaseline {
+        val seeds = cells.values
+        val model = GaussianBaseline(seeds.map { it.position*(1/it.weight) },min(.05,size*.5),source)
+        seeds.forEachIndexed { id,s -> model.initialize(id,s.r/s.weight,s.g/s.weight,s.b/s.weight) }
+        return model
+    }
+
+    // Use the third nearest neighbor to resist a single noisy pair. Bound both
+    // the search and the largest footprint to avoid painting across large gaps.
+    fun scales(): DoubleArray {
+        val scales = DoubleArray(cells.size)
+        cells.entries.forEachIndexed { id,(key,seed) ->
+            val p = seed.position*(1/seed.weight)
+            var first = size*size*4
+            var second = first
+            var third = first
+            for (dx in -1..1) for (dy in -1..1) for (dz in -1..1) {
+                val s = cells[Voxel(key.x+dx,key.y+dy,key.z+dz)] ?: continue
+                if (s === seed) continue
+                val delta = s.position*(1/s.weight)-p
+                val d = delta.x*delta.x+delta.y*delta.y+delta.z*delta.z
+                when {
+                    d < first -> { third = second; second = first; first = d }
+                    d < second -> { third = second; second = d }
+                    d < third -> third = d
+                }
+            }
+            scales[id] = (.66*sqrt(third)).coerceIn(min(.04,.38*size),min(.075,1.3*size))
+        }
+        return scales
+    }
+
     fun add(sample: Sample) {
         val f = sample.frame
         val w = f.imageSize.first()
@@ -78,7 +111,7 @@ private class MobileGrid {
 
 /** Fixed geometry, depth-weighted RGB initialization and multi-view color fitting. */
 internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, passes: Int,
-                         progress: (Int) -> Unit): MobileResult {
+                         preview: ((SplatModel) -> Unit)? = null, progress: (Int) -> Unit): MobileResult {
     val frames = source.frames
     require(passes in 1..8)
     require(frames.size in 4..32) { "Capture at least four views." }
@@ -129,15 +162,13 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     require(grid.cells.size >= 32) {
         "Too few matching details. Move sideways around a textured subject in good light. Keep views overlapping."
     }
-    val seeds = grid.cells.values
-    val model = GaussianBaseline(seeds.map { it.position*(1/it.weight) },min(.05,grid.size*.5),
-        geometry)
-    seeds.forEachIndexed { id,s -> model.initialize(id,s.r/s.weight,s.g/s.weight,s.b/s.weight) }
-    fun score(): Double {
+    val model = grid.model(geometry)
+    val scales = grid.scales()
+    fun score(candidate: GaussianBaseline): Double {
         var sum = 0.0
         var n = 0
         for (view in validation) {
-            val image = model.render(view.frame)
+            val image = candidate.render(view.frame)
             for (i in image.indices) {
                 val delta = image[i]-view.target[i]
                 sum += delta*delta
@@ -146,23 +177,94 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
         }
         return sum/n
     }
-    val initial = score()
+    val initial = score(model)
     var best = initial
     var winner = 0
+    var fixed = model.resized(scales)
     model.save(file)
+    preview?.invoke(model.snapshot())
     for (pass in 1..passes) {
         for (view in training) {
             progress(pass-1)
             model.accumulate(view.frame,view.target)
         }
         model.update()
-        val mse = score()
+        val mse = score(model)
         if (mse < best) {
             best = mse
             winner = pass
             model.save(file)
+            fixed = model.resized(scales)
+            preview?.invoke(model.snapshot())
         }
         progress(pass)
     }
-    return MobileResult(seeds.size,winner,initial,best,geometry)
+    // Challenge the exact fixed-size winner, keeping it on ties or regressions.
+    val fixedMse = best
+    val fixedPass = winner
+    var refined = fixed
+    var lowest = score(fixed)
+    for (factor in listOf(.6,.8)) {
+        val candidate = fixed.resized(DoubleArray(scales.size) { scales[it]*factor })
+        val error = score(candidate)
+        if (error < lowest) {
+            lowest = error
+            refined = candidate
+        }
+    }
+    for (extra in 0..2) {
+        if (extra > 0) {
+            for (view in training) {
+                progress(passes)
+                refined.accumulate(view.frame,view.target)
+            }
+            refined.update()
+        }
+        val error = score(refined)
+        if (error < best) {
+            best = error
+            refined.save(file)
+            preview?.invoke(refined.snapshot())
+        }
+    }
+    return MobileResult(grid.cells.size,fixedPass,initial,best,geometry,best < fixedMse,fixedMse)
+}
+
+/** Single-worker preview. Inputs are append-only snapshots taken on the capture thread. */
+internal class LiveReconstruction {
+    private val grid = MobileGrid()
+    private val seen = mutableSetOf<Long>()
+    private var processed = 0
+    private var matched = 0
+    private var last: SplatModel? = null
+
+    fun update(samples: List<Sample>, checkActive: () -> Unit): SplatModel? {
+        require(samples.size in processed..32)
+        var changed = false
+        while (processed < samples.size) {
+            checkActive()
+            val sample = samples[processed++]
+            val stamp = sample.frame.depth?.timestampNs?.toLong() ?: continue
+            if (seen.add(stamp)) {
+                grid.add(sample)
+                changed = true
+            }
+        }
+        // Estimate a small recent window for photo-only captures. Do not mix
+        // repeated photo matches into the incremental sensor grid.
+        if (grid.cells.size < 32 && samples.size >= 4 && matched != samples.size) {
+            val photos = samples.takeLast(6)
+            val source = object : FrameSource {
+                override val frames = photos.map { it.frame }
+                override fun read(index: Int) = photos[index]
+            }
+            val estimate = MobileGrid()
+            estimatePhotoDepth(source,photos.indices.toList(),checkActive,estimate::add)
+            matched = samples.size
+            if (estimate.cells.size >= 32) last = estimate.model("photos").resized(estimate.scales()).snapshot()
+        } else if (changed && grid.cells.size >= 32) {
+            last = grid.model("live").resized(grid.scales()).snapshot()
+        }
+        return last
+    }
 }

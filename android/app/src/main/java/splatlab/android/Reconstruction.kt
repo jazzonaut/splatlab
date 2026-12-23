@@ -32,6 +32,8 @@ internal object NativeTrainer {
 private class TrainingStopped : Exception()
 
 internal class Reconstruction : ViewModel() {
+    var preview by mutableStateOf<SplatModel?>(null)
+        private set
     var running by mutableStateOf(false)
         private set
     var status by mutableStateOf("")
@@ -58,6 +60,7 @@ internal class Reconstruction : ViewModel() {
     fun start(scan: File, models: File, steps: Int) {
         if (running) return
         current = scan.name
+        preview = null
         running = true
         cancelled = false
         step = 0
@@ -77,18 +80,20 @@ internal class Reconstruction : ViewModel() {
                             val source = readScan(scan)
                             val context = currentCoroutineContext()
                             val result = trainMobile(source,source.manifest.depthSource == SimulatedDepth.SOURCE,
-                                output.resolve("best.ply"),steps) { pass ->
+                                output.resolve("best.ply"),steps,preview = { preview = it }) { pass ->
                                 context.ensureActive()
                                 if (cancelled) throw TrainingStopped()
                                 step = pass.coerceAtLeast(0)
                                 status = when {
                                     pass < 0 -> "Matching details across photos…"
+                                    pass == steps -> "Checking splat sizes…"
                                     pass == 0 -> "Preparing 3D geometry…"
                                     else -> "Refining colors…"
                                 }
                             }
                             val info = JSONObject().put("engine","cpu").put("geometry",result.geometry).put("step",result.pass)
                                 .put("totalSteps",steps).put("splats",result.count)
+                                .put("adaptive",result.adaptive).put("fixedMse",result.fixedMse)
                                 .put("initialMse",result.initialMse).put("bestMse",result.bestMse)
                             output.resolve("selection.json").writeText(info.toString())
                             result.pass
@@ -155,6 +160,7 @@ internal class Reconstruction : ViewModel() {
                 status = if (e is IllegalArgumentException) e.message ?: "Invalid scan"
                     else "Reconstruction failed. Check free space and retry."
             } finally {
+                preview = null
                 running = false
             }
         }
@@ -194,6 +200,7 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
             }
             if (info.optString("geometry") == "multi-view-rgb") Text("Estimated from photos")
             Text("$label · ${info.getInt("splats")} splats")
+            if (info.optBoolean("adaptive")) Text("Adaptive splat sizes",color=labColors.primary,style=MaterialTheme.typography.bodySmall)
             Button({ open(model) }) { Text("View reconstruction") }
             OutlinedButton({ save.launch("${scan.name}-model.ply") }) { Text("Export splat PLY") }
         }
