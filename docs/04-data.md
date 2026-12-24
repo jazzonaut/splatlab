@@ -21,7 +21,8 @@ scans/<uuid>/
   capture/
     frames.jsonl
     cameras.json
-    rgb/000001.jpg
+    rgb/000001.png
+    originals/000001.jpg
     depth/000001.u16le
     confidence/000001.u8
   poses/<revision>/poses.jsonl
@@ -37,6 +38,8 @@ scans/<uuid>/
 
 Keep only files actually produced. Missing depth is a valid state. Store original calibrated frames in sensor orientation with EXIF rotation normalized consistently. Use project-relative paths and immutable identifiers. Record schema version, scan ID, timestamps, mode, app build, device capabilities, units, color space, tracking segments, camera IDs, frame count and completed revisions in the manifest.
 
+All five real-camera modes write one uncropped JPEG per accepted frame in `capture/originals/`, even when depth is unavailable. The six-digit filename comes from `frameId`. The registered PNG shares `imageSize` and `intrinsicsPx` with the depth grid. The JPEG uses `photoSize` in width, height order. The six `photoUv` values give normalized JPEG coordinates of the top-left, top-right and bottom-left registered pixel centers, in that order. Interpolate across the grid and convert to JPEG pixel centers with `u * width - 0.5` and `v * height - 0.5`. Older scans and simulations may omit these fields or the original image.
+
 Example frame, formatted for reading. Store each JSONL record on one line. Nanosecond timestamps are decimal strings for lossless interchange with JavaScript.
 
 ```json
@@ -46,7 +49,7 @@ Example frame, formatted for reading. Store each JSONL record on one line. Nanos
   "timestampNs": "1234567890123456",
   "cameraId": "main-0",
   "tracking": "TRACKING",
-  "rgb": "capture/rgb/000001.jpg",
+  "rgb": "capture/rgb/000001.png",
   "imageSize": [1280, 960],
   "intrinsicsPx": {"fx": 900, "fy": 900, "cx": 640, "cy": 480},
   "scanFromCameraGL": {"qxyzw": [0, 0, 0, 1], "tMeters": [0, 0, 0]},

@@ -88,9 +88,23 @@ internal class ScanGuide(val mode: ScanMode) {
                 val i = sector(view)
                 // Reserve 24 frames for the main ring and eight for another height.
                 progress.sectors and (1 shl i) == 0 ||
-                    (elevated and (1 shl (i/3)) == 0 && abs(elevations[i]-view.elevation) >= 12)
+                    (views.size-progress.directions < 8 && elevated and (1 shl (i/3)) == 0 && abs(elevations[i]-view.elevation) >= 12)
             }
             ScanMode.FREE, ScanMode.ROOM -> true
+        }
+    }
+
+    // Full-object bridges share the eight extra slots with tilted shots.
+    // Always leave one slot for each unseen main direction.
+    fun canBridge(last: Pose, pose: Pose, view: ViewDirection): Boolean {
+        val delta = pose.center-last.center
+        val distance = sqrt(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z)
+        return when (mode) {
+            ScanMode.ROOM -> distance >= .05 || angle(views.last(),view) >= 5
+            ScanMode.PARTIAL -> distance >= .03
+            ScanMode.FULL -> view.levelEnough && distance >= .03 &&
+                views.size-progress.directions < 8 && angle(views.last(),view) >= 5
+            else -> false
         }
     }
 
@@ -107,20 +121,20 @@ internal class ScanGuide(val mode: ScanMode) {
 
     fun hint(stats: CoverageStats, view: ViewDirection, amber: Boolean): String = when {
         mode == ScanMode.ROOM -> progress.room?.hint() ?: "Walk slowly along a wall"
-        mode == ScanMode.FULL && !view.levelEnough -> "Aim toward the side of the object to start or continue the ring."
+        mode == ScanMode.FULL && !view.levelEnough -> "Lower the phone to the side of the object."
         mode == ScanMode.FULL && progress.directions == SECTORS ->
-            if (progress.extra == 0) "Ring filled. Save or move higher and tilt down."
-            else "Check for gaps above and below, then save."
-        mode == ScanMode.FULL && progress.directions >= 18 -> "Fill gaps in the ring. Keep the subject centered."
-        mode == ScanMode.FULL -> "Walk around the subject. Keep it centered as you move."
-        mode == ScanMode.SURFACE && stats.lateralCm < 10 -> "Slide sideways, keeping the camera parallel to the surface."
-        mode == ScanMode.SURFACE && amber -> "Sweep back across amber areas with a little overlap."
-        mode == ScanMode.SURFACE -> "Shift over one row and sweep back, or save this side."
-        mode == ScanMode.PARTIAL && stats.frames < 4 -> "Step sideways in a short arc. Keep the subject centered."
-        mode == ScanMode.PARTIAL && amber -> "Revisit amber areas from another angle, then save."
-        mode == ScanMode.PARTIAL -> "Save when the side you want is covered. No full turn needed."
+            if (progress.extra == 0) "Now lift the phone and aim down at the top."
+            else "Check the top and bottom, then save."
+        mode == ScanMode.FULL && progress.directions >= 18 -> "Walk around to fill the gaps in the ring."
+        mode == ScanMode.FULL -> "Walk around the object. Keep it centered."
+        mode == ScanMode.SURFACE && stats.lateralCm < 10 -> "Slide sideways while facing the surface."
+        mode == ScanMode.SURFACE && amber -> "Move back across the yellow dots."
+        mode == ScanMode.SURFACE -> "Move down a little and scan back across."
+        mode == ScanMode.PARTIAL && stats.frames < 4 -> "Step sideways. Keep the object centered."
+        mode == ScanMode.PARTIAL && amber -> "Show the yellow areas from another angle."
+        mode == ScanMode.PARTIAL -> "Check the edges of this side, then save."
         stats.frames >= 4 && stats.lateralCm < 6 -> "Step sideways. Keep the subject in view."
-        amber -> "Move sideways to revisit amber areas."
-        else -> "Move slowly with overlapping views."
+        amber -> "Step sideways to revisit the yellow dots."
+        else -> "Move slowly. Keep part of the last view in sight."
     }
 }

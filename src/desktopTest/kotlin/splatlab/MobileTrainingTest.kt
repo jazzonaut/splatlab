@@ -4,7 +4,10 @@ import java.nio.file.Files
 import kotlin.test.*
 
 class MobileTrainingTest {
-    @Test fun photosRecoverMetricPlaneWithoutDepth() {
+    @Test fun photosRecoverMetricPlaneWithoutDepth() = recoverPlane(false)
+    @Test fun planeSurvivesExposureWhiteBalanceAndNoise() = recoverPlane(true)
+
+    private fun recoverPlane(perturb: Boolean) {
         val scan = Recording("Object")
         val template = orbitRecording()
         val random = kotlin.random.Random(11)
@@ -13,6 +16,12 @@ class MobileTrainingTest {
             val pose = Pose(listOf(0.0,0.0,0.0,1.0),listOf(i*.04,0.0,0.0))
             val f = template.frames[i].copy(depth=null,scanFromCameraGL=pose,intrinsicsPx=Lens(100.0,100.0,47.5,35.5))
             val colors = IntArray(96*72) { texture[it/96*140+it%96+i*4] }
+            if (perturb) for (p in colors.indices) {
+                val gray = colors[p] and 255
+                fun channel(gain: Double) = (gray*gain + random.nextInt(-5,6) + i*2).toInt().coerceIn(0,255)
+                val exposure = .65 + (i%4)*.16
+                colors[p] = (channel(exposure+.1) shl 16) or (channel(exposure) shl 8) or channel(exposure-.1)
+            }
             scan.append(Sample(f,colors,intArrayOf(),byteArrayOf()))
         }
         val file = Files.createTempFile("photo-scan",".ply").toFile()

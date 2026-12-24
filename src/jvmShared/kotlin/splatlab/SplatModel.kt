@@ -11,7 +11,7 @@ class SplatModel private constructor(val data: FloatArray, val center: FloatArra
 
     companion object {
         const val STRIDE = 16
-        const val LIMIT = 16384
+        const val LIMIT = 65536
 
         // Build an immutable viewer snapshot without writing a temporary PLY.
         internal fun isotropic(points: List<Vec>, colors: DoubleArray, alpha: Double, sizes: DoubleArray): SplatModel {

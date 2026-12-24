@@ -12,15 +12,17 @@ internal data class RoomMap(val path: List<MapPoint>, val surfaces: List<RoomCel
     val directions get() = sectors.countOneBits()
     val fromStart get() = path.firstOrNull()?.let { hypot(it.x-camera.x,it.z-camera.z) } ?: 0.0
     fun hint(): String = when {
-        path.size >= ROOM_FRAMES -> "Frame limit · Save the room"
-        path.size < 4 -> "Walk sideways slowly with overlapping views"
-        surfaces.isEmpty() -> "No mapped depth yet · Move past textured edges"
-        directions < ROOM_SECTORS -> "Face the gaps in the ring as you walk"
+        path.size >= ROOM_FRAMES -> "Save your room scan."
+        path.size < 4 -> "Walk slowly along a wall."
+        surfaces.isEmpty() -> "Move sideways past a doorway or furniture."
+        path.size >= 6 && path.none { hypot(it.x-path.first().x,it.z-path.first().z) > .3 } ->
+            "Walk sideways along the wall as you turn."
+        directions < ROOM_SECTORS -> "Walk toward a new wall and keep it in view."
         path.none { hypot(it.x-path.first().x,it.z-path.first().z) > .7 } -> "Move along the walls for more viewpoints"
         upper.countOneBits() < 4 -> "Tilt up along the walls for upper corners"
         lower.countOneBits() < 4 -> "Tilt down for the floor and furniture"
         fromStart > .65 -> "Return toward the white start dot"
-        else -> "Check gaps and amber areas, then save"
+        else -> "Check the map for gaps, then save."
     }
 }
 

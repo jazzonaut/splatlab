@@ -49,13 +49,16 @@ internal fun Sample.corrected(offset: Vec?, index: Int, last: Int): Sample {
 internal fun writeRoomMesh(scan: ScanDirectory, output: OutputStream): Int {
     require(scan.isRoom)
     val correction = roomCorrection(scan,emptySet()) {}
+    val stereo = if (scan.simulatedDepth) null else SceneStereo(scan,emptySet(),correction) {}
+    fun texture(i: Int) = "view$i." + if (scan.hasTexture(i)) "jpg" else "png"
     val used = mutableListOf<Int>()
     var count = 0
     var vertices = 0
     val stamps = mutableSetOf<String>()
+    val fusion = RoomFusion()
     val occupied = mutableMapOf<Long,Int>()
     fun key(p: Vec): Long {
-        fun grid(x: Double) = floor(x/.045).toLong() and 0x1fffffL
+        fun grid(x: Double) = floor(x/.025).toLong() and 0x1fffffL
         return (grid(p.x) shl 42) or (grid(p.y) shl 21) or grid(p.z)
     }
     ZipOutputStream(output.buffered()).use { zip ->
@@ -66,10 +69,12 @@ internal fun writeRoomMesh(scan: ScanDirectory, output: OutputStream): Int {
         for (index in scan.frames.indices) {
             val depth = scan.frames[index].depth ?: continue
             if (depth.source == "arcore-features" || !stamps.add(depth.timestampNs)) continue
-            val s = scan.read(index).corrected(correction,index,scan.frames.lastIndex)
+            val raw = stereo?.read(index) ?: scan.read(index).corrected(correction,index,scan.frames.lastIndex)
+            val s = if (scan.simulatedDepth) raw else fusion.accept(raw,balance=false)
             val f = s.frame
             val (w,h) = f.imageSize
-            val step = max(1,max(w,h)/40)
+            val step = max(1,(max(w,h)+159)/160)
+            val uv = f.photoUv.takeIf { scan.hasTexture(index) }
             val ids = IntArray(w*h)
             val before = count
             fun point(i: Int) = f.intrinsicsPx.unproject(i%w,i/w,s.mm[i]*.001,f.scanFromCameraGL)
@@ -77,7 +82,14 @@ internal fun writeRoomMesh(scan: ScanDirectory, output: OutputStream): Int {
                 if (ids[i] == 0) {
                     ids[i] = ++vertices
                     writer.write("v ${p.x.toFloat()} ${p.y.toFloat()} ${p.z.toFloat()}\n")
-                    writer.write("vt ${(i%w+.5f)/w} ${1-(i/w+.5f)/h}\n")
+                    if (uv == null) writer.write("vt ${(i%w+.5f)/w} ${1-(i/w+.5f)/h}\n")
+                    else {
+                        val (ow,oh) = scan.frames[index].imageSize
+                        val x = (i%w).toFloat()*ow/w/(ow-1)
+                        val y = (i/w).toFloat()*oh/h/(oh-1)
+                        fun axis(k: Int) = uv[k]+x*(uv[k+2]-uv[k])+y*(uv[k+4]-uv[k])
+                        writer.write("vt ${axis(0)} ${1-axis(1)}\n")
+                    }
                 }
                 return ids[i]
             }
@@ -108,11 +120,11 @@ internal fun writeRoomMesh(scan: ScanDirectory, output: OutputStream): Int {
         writer.flush()
         zip.closeEntry()
         entry("room.mtl")
-        for (i in used) writer.write("newmtl view$i\nKd 1 1 1\nmap_Kd view$i.png\n")
+        for (i in used) writer.write("newmtl view$i\nKd 1 1 1\nmap_Kd ${texture(i)}\n")
         writer.flush()
         zip.closeEntry()
         for (i in used) {
-            entry("view$i.png")
+            entry(texture(i))
             scan.copyPhoto(i,zip)
             zip.closeEntry()
         }

@@ -27,6 +27,16 @@ private class Outline(val sample: Sample, val mask: BooleanArray, val x: Double,
     val down = pose.rotate(Vec(0.0,-lens.fy,0.0))
     val forward = pose.rotate(Vec(0.0,0.0,-1.0))
 
+    // Compensate a small image-plane offset between the tracked pose and
+    // the observed silhouette. Never move a clipped or validation outline.
+    fun registered(center: Vec): Outline {
+        if (clipped) return this
+        val (u,v) = lens.project(center,pose) ?: return this
+        val fraction = min(.85,.22*radius/max(1.0,hypot(x-u,y-v)))
+        val adjusted = lens.copy(cx=lens.cx+(x-u)*fraction,cy=lens.cy+(y-v)*fraction)
+        return Outline(sample.copy(frame=f.copy(intrinsicsPx=adjusted)),mask,x,y,radius,clipped)
+    }
+
     fun pixel(p: Vec): Int {
         val a = p-origin
         val z = a.dotPhoto(forward)
@@ -50,6 +60,13 @@ private fun hue(c: Int): Vec {
     return Vec(r-g,g-b,b-r)
 }
 
+// Relative chroma keeps shadowed foreground connected across exposure changes.
+// Keep a noise floor so dark neutral pixels cannot dominate the outline.
+private fun isChromatic(c: Int, hue: Vec): Boolean {
+    val peak = maxOf(c shr 16 and 255,c shr 8 and 255,c and 255)
+    return hue.lengthPhoto() > max(28.0,.48*peak)
+}
+
 // Match connected chromatic regions across the photos. An explicit tap takes
 // precedence over the stored depth hint. Never treat missing depth as black.
 private fun outline(s: Sample, pick: PhotoPick?, preferred: Vec?): Outline? {
@@ -62,7 +79,7 @@ private fun outline(s: Sample, pick: PhotoPick?, preferred: Vec?): Outline? {
     for (i in candidates.indices) {
         val c = s.colors[i]
         val v = hue(c)
-        candidates[i] = v.lengthPhoto() > 70 && (preferred == null || v.unitPhoto().dotPhoto(preferred) > .45)
+        candidates[i] = isChromatic(c,v) && (preferred == null || v.unitPhoto().dotPhoto(preferred) > .45)
     }
     val queue = IntArray(n)
     var best = 0.0
@@ -184,7 +201,7 @@ private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
         val s = source.read(source.frames.indexOfFirst { f -> f.frameId == it.frameId })
         val (w,h) = s.frame.imageSize
         val pixel = (it.u*w).toInt().coerceIn(0,w-1)+w*(it.v*h).toInt().coerceIn(0,h-1)
-        hue(s.colors[pixel]).takeIf { v -> v.lengthPhoto() > 40 }?.unitPhoto()
+        hue(s.colors[pixel]).takeIf { v -> isChromatic(s.colors[pixel],v) }?.unitPhoto()
     }
     val outlines = source.frames.indices.mapNotNull { i ->
         progress(-2)
@@ -200,13 +217,13 @@ private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
     if (radius !in .008..1.5) return null
     fun accepts(a: Outline) = a.error(center) < .40 &&
         a.angular*(center-a.origin).lengthPhoto()/radius in .62..1.50
-    val views = inliers.filter(::accepts)
+    val views = inliers.filter(::accepts).map { if (cache == null) it.registered(center) else it }
     val validation = outlines.filter { (i,v) -> i in holdout && accepts(v) }.values
     if (views.size < 4 || validation.isEmpty() || views.none { a -> views.any { a.ray.dotPhoto(it.ray) < .9 } }) return null
     if (pick != null && outlines.values.none { it.f.frameId == pick.frameId && accepts(it) }) return null
 
     // Carve a bounded visual hull. Missing pixels in legacy crops are unknown.
-    val side = if (cache == null) 64 else 36
+    val side = if (cache == null) 160 else 36
     val middle = (side-1)*.5
     val plane = side*side
     val step = radius*2.7/side
@@ -253,7 +270,7 @@ private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
                 else if (first.dotPhoto(direction) <= .9781476) multiple = true
             }
             if (incidence < .12) continue
-            val w = incidence.pow(8)*if (view.clipped) .35 else 1.0
+            val w = incidence.pow(if (cache == null) 18 else 8)*if (view.clipped) .35 else 1.0
             val c = view.sample.colors[j]
             color += Vec((c shr 16 and 255).toDouble(),(c shr 8 and 255).toDouble(),(c and 255).toDouble())*w
             weight += w
@@ -272,7 +289,7 @@ private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
         positions.add(p)
         colors.add(color*(1/(255*weight)))
     }
-    if (positions.size !in 128..8192) return null
+    if (positions.size !in 128..SplatModel.LIMIT) return null
     val model = GaussianBaseline(positions,step*.76,PHOTO_SOURCE)
     colors.forEachIndexed { i,c -> model.initialize(i,c.x,c.y,c.z) }
     if (cache == null) return Shell(model,views,validation,null)
@@ -289,7 +306,73 @@ private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
 
 internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>, file: File,
                             passes: Int, preview: ((SplatModel) -> Unit)?, progress: (Int) -> Unit): MobileResult? {
-    val (model,views,validation) = buildShell(source,pick,holdout,null,progress) ?: return null
+    val (shell,views,validation) = buildShell(source,pick,holdout,null,progress) ?: return null
+    // Project the hull into each original camera to bound the depth search.
+    // Unobserved regions cannot seed stereo or receive background colors.
+    val indices = views.map { view -> source.frames.indexOfFirst { it.frameId == view.f.frameId } }
+    fun detail(i: Int): Sample {
+        val s = views[i].sample
+        return (source as? ScanDirectory)?.detail(indices[i],s) ?: s
+    }
+    fun prior(i: Int): Sample {
+        val s = detail(i)
+        val f = s.frame
+        val (w,h) = f.imageSize
+        val pose = f.scanFromCameraGL
+        val mm = IntArray(w*h)
+        val confidence = ByteArray(w*h)
+        val view = views[i]
+        for (p in shell.centers) {
+            val (u,v) = f.intrinsicsPx.project(p,pose) ?: continue
+            val x = u.roundToInt()
+            val y = v.roundToInt()
+            val z = (-1000*pose.rotate(p-pose.center,true).z).roundToInt()
+            if (z <= 0) continue
+            for (b in max(0,y-2)..min(h-1,y+2)) for (a in max(0,x-2)..min(w-1,x+2)) {
+                val j = b*w+a
+                if (mm[j] != 0 && mm[j] <= z) continue
+                if (!view.mask[b*view.h/h*view.w+a*view.w/w]) continue
+                mm[j] = z
+                confidence[j] = -1
+            }
+        }
+        return s.copy(mm=mm,confidence=confidence)
+    }
+    val stereo = DenseStereo(views.map { it.f },::prior) { progress(-3) }
+    val snapshot = shell.snapshot()
+    val spacing = snapshot.data[3].toDouble()/.76
+    val points = shell.centers.toMutableList()
+    val detailColors = mutableListOf<Int>()
+    val occupied = mutableSetOf<Long>()
+    for (i in views.indices) {
+        stereo.refine(i) { p,color,_ ->
+            // Reject floating edge matches outside the multi-view foreground.
+            var hits = 0
+            for (v in views) {
+                val j = v.pixel(p)
+                if (j >= 0 && v.mask[j]) hits++
+            }
+            if (hits < views.size) return@refine
+            fun key(a: Double) = floor(a/(spacing*.72)).toLong() and 0x1fffffL
+            val cell = (key(p.x) shl 42) or (key(p.y) shl 21) or key(p.z)
+            if (points.size < SplatModel.LIMIT && occupied.add(cell)) {
+                points.add(p)
+                detailColors.add(color)
+            }
+        }
+    }
+    val model = if (detailColors.isEmpty()) shell else {
+        val radii = DoubleArray(points.size) { spacing*if (it < shell.centers.size) .76 else .50 }
+        GaussianBaseline(points,spacing*.76,PHOTO_SOURCE,radii).also { m ->
+            for (j in shell.centers.indices) {
+                val b = j*SplatModel.STRIDE+12
+                m.initialize(j,snapshot.data[b].toDouble(),snapshot.data[b+1].toDouble(),snapshot.data[b+2].toDouble())
+            }
+            detailColors.forEachIndexed { j,c ->
+                m.initialize(j+shell.centers.size,(c shr 16 and 255)/255.0,(c shr 8 and 255)/255.0,(c and 255)/255.0)
+            }
+        }
+    }
     fun target(v: Outline): MobileView {
         val s = v.sample
         val pixels = IntArray(s.colors.size) { i -> if (v.mask[i]) s.colors[i] else 0 }
@@ -297,7 +380,7 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
             if (s.frame.objectCrop && !s.frame.fullColor) s else null)
     }
     val tests = validation.map(::target)
-    val train = views.map(::target)
+    // Build one full-resolution target at a time on memory-constrained phones.
     fun score(): Double {
         var sum = 0.0
         var count = 0
@@ -318,8 +401,9 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
     model.save(file)
     preview?.invoke(model.snapshot())
     for (pass in 1..passes) {
-        for (v in train) {
+        for ((i,view) in views.withIndex()) {
             progress(pass-1)
+            val v = target(view).let { it.copy(frame=it.frame.copy(scanFromCameraGL=stereo.pose(i))) }
             model.accumulate(v.frame,v.target)
         }
         model.update()
@@ -333,5 +417,5 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
     }
     val used = (views+validation).map { it.f.frameId }.toSet()
     return MobileResult(model.centers.size,winner,initial,best,PHOTO_SOURCE,false,initial,
-        source.frames.map { it.frameId }.filterNot { it in used },segmented=true,silhouette=true)
+        source.frames.map { it.frameId }.filterNot { it in used },segmented=true,silhouette=true,stereo=stereo.stats)
 }

@@ -1,6 +1,8 @@
 package splatlab.android
 
 import android.media.Image
+import java.io.File
+import java.util.concurrent.CompletableFuture
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame as ArFrame
 import com.google.ar.core.exceptions.NotYetAvailableException
@@ -99,9 +101,46 @@ internal fun matchesCameraImage(imageNs: Long, cameraNs: Long, frameNs: Long): B
     imageNs > 0 && (imageNs == frameNs ||
         (cameraNs > 0 && kotlin.math.abs(imageNs - cameraNs) <= 10_000_000L))
 
-// Copy before the camera image closes. Encode off the GL thread and retain
-// only the compressed photo until the recording is saved or discarded.
-internal fun originalPhoto(width: Int,height: Int,y: Raster,u: Raster,v: Raster): () -> ByteArray {
+// At most one full camera buffer is being encoded per recording. A busy
+// encoder defers the next capture, so accepted RGB and depth stay paired.
+internal class CapturePhotos(cache: File) {
+    private val folder = java.nio.file.Files.createTempDirectory(cache.toPath(),"camera-").toFile()
+    // On a storage failure retain the last photo and stop accepting new
+    // frames. The recording can still be saved after freeing disk space.
+    private var pending: CompletableFuture<ByteArray?>? = null
+    val storageFull get() = pending?.getNow(null) != null
+    val ready: Boolean get() {
+        val task = pending ?: return true
+        if (!task.isDone) return false
+        return task.join() == null
+    }
+
+    fun save(id: Int,width: Int,height: Int,y: Raster,u: Raster,v: Raster): () -> ByteArray {
+        check(ready)
+        val nv21 = copyCamera(width,height,y,u,v)
+        val file = folder.resolve("$id.jpg")
+        val task = CompletableFuture.supplyAsync<ByteArray?> {
+            try {
+                file.outputStream().buffered().use { encodeCamera(width,height,nv21,it) }
+                null
+            } catch (_: java.io.IOException) {
+                val out = java.io.ByteArrayOutputStream()
+                encodeCamera(width,height,nv21,out)
+                out.toByteArray()
+            }
+        }
+        pending = task
+        return { task.get() ?: file.readBytes() }
+    }
+
+    fun close() {
+        val task = pending
+        if (task == null) folder.delete() else task.whenCompleteAsync { _,_ -> folder.deleteRecursively() }
+    }
+}
+
+private fun copyCamera(width: Int,height: Int,y: Raster,u: Raster,v: Raster): ByteArray {
+    require(width%2 == 0 && height%2 == 0)
     val nv21 = ByteArray(width*height*3/2)
     var p = 0
     for (row in 0 until height) for (x in 0 until width) nv21[p++] = y.byte(x,row).toByte()
@@ -109,19 +148,19 @@ internal fun originalPhoto(width: Int,height: Int,y: Raster,u: Raster,v: Raster)
         nv21[p++] = v.byte(x,row).toByte()
         nv21[p++] = u.byte(x,row).toByte()
     }
-    val compressed = java.util.concurrent.CompletableFuture.supplyAsync {
-        val out = java.io.ByteArrayOutputStream()
-        val photo = android.graphics.YuvImage(nv21,android.graphics.ImageFormat.NV21,width,height,null)
-        check(photo.compressToJpeg(android.graphics.Rect(0,0,width,height),94,out))
-        out.toByteArray()
-    }
-    return { compressed.get() }
+    return nv21
+}
+
+private fun encodeCamera(width: Int,height: Int,nv21: ByteArray,out: java.io.OutputStream) {
+    val photo = android.graphics.YuvImage(nv21,android.graphics.ImageFormat.NV21,width,height,null)
+    check(photo.compressToJpeg(android.graphics.Rect(0,0,width,height),94,out))
 }
 
 // ARCore raw depth is in texture coordinates. Sample the CPU image through
 // ARCore's crop mapping, never by stretching the entire YUV image.
-fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: BooleanArray? = null,
-                  preservePhoto: Boolean = false, room: Boolean = false): Sample? = try {
+internal fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: BooleanArray?,
+                           objectMode: Boolean, room: Boolean, photos: CapturePhotos?,
+                           accept: (Sample) -> Sample?): Sample? = try {
     frame.acquireCameraImage().use { image ->
         if (selection != null && raw == null) return null
         if (!matchesCameraImage(image.timestamp, frame.androidCameraTimestamp, frame.timestamp)) return null
@@ -132,10 +171,12 @@ fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: Boo
             else maxOf(1, ((raw?.width ?: tw)+319)/320, ((raw?.height ?: th)+239)/240)
         // Keep a registered grid, sampling YUV independently of the depth
         // resolution. Replicated depth cells add color detail, not range data.
-        val detail = preservePhoto || (selection != null && raw != null && !raw.features && raw.simulatedColors == null)
+        val detail = (objectMode && photos != null) || (selection != null && raw != null && !raw.features && raw.simulatedColors == null)
         val ratio = minOf(1.0,480.0/tw,320.0/th,image.width.toDouble()/tw,image.height.toDouble()/th)
-        val w = if (detail) (tw*ratio).roundToInt() else (raw?.width ?: tw)/scale
-        val h = if (detail) (th*ratio).roundToInt() else (raw?.height ?: th)/scale
+        val roomRatio = minOf(ratio,320.0/tw,240.0/th)
+        val roomColor = room && raw?.simulatedColors == null && raw?.features != true
+        val w = if (roomColor) (tw*roomRatio).roundToInt() else if (detail) (tw*ratio).roundToInt() else (raw?.width ?: tw)/scale
+        val h = if (roomColor) (th*roomRatio).roundToInt() else if (detail) (th*ratio).roundToInt() else (raw?.height ?: th)/scale
         val lens = textureLens(camera,w,h)
         val uv = FloatArray(w*h*2)
         for (i in 0 until w*h) {
@@ -143,7 +184,19 @@ fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: Boo
             uv[2*i+1] = (i/w).toFloat()/h
         }
         val coords = FloatArray(uv.size)
-        frame.transformCoordinates2d(Coordinates2d.TEXTURE_NORMALIZED,uv,Coordinates2d.IMAGE_PIXELS,coords)
+        // The camera HAL can deliver a different size from the advertised
+        // CPU stream. Apply the crop in normalized space to the actual image.
+        frame.transformCoordinates2d(Coordinates2d.TEXTURE_NORMALIZED,uv,Coordinates2d.IMAGE_NORMALIZED,coords)
+        // A wider requested stream can be a center crop of the delivered
+        // image (e.g. ARCore 16:9, virtual camera 4:3). Undo that crop.
+        val (requestedW,requestedH) = camera.imageIntrinsics.imageDimensions
+        val ratioToImage = (requestedW.toFloat()/requestedH)/(image.width.toFloat()/image.height)
+        val cropW = image.width*minOf(1f,ratioToImage)
+        val cropH = image.height*minOf(1f,1f/ratioToImage)
+        for (i in 0 until w*h) {
+            coords[2*i] = coords[2*i]*cropW+(image.width-cropW)*.5f
+            coords[2*i+1] = coords[2*i+1]*cropH+(image.height-cropH)*.5f
+        }
         val y = image.plane(0)
         val u = image.plane(1)
         val v = image.plane(2)
@@ -151,7 +204,7 @@ fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: Boo
         val mm = IntArray(if (raw == null) 0 else w*h)
         val quality = ByteArray(mm.size)
         for (i in colors.indices) {
-            val j = if (raw == null) 0 else if (detail)
+            val j = if (raw == null) 0 else if (detail || roomColor)
                 ((i/w*raw.height+h/2)/h).coerceAtMost(raw.height-1)*raw.width +
                     ((i%w*raw.width+w/2)/w).coerceAtMost(raw.width-1)
             else (i/w*raw.height/h)*raw.width + (i%w*raw.width/w)
@@ -180,8 +233,13 @@ fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: Boo
                 it.features -> "arcore-features"
                 else -> null
             }) }
+        val photoUv = if (photos != null) listOf(0,w-1,w*(h-1)).flatMap { i ->
+            listOf((coords[2*i]+.5f)/image.width,(coords[2*i+1]+.5f)/image.height)
+        } else emptyList()
         val record = Frame(id,0,frame.timestamp.toString(),calibration,"TRACKING",
-            "capture/rgb/$name.png",size,lens,pose,depth,fullColor=preservePhoto)
-        Sample(record,colors,mm,quality,if (preservePhoto) originalPhoto(image.width,image.height,y,u,v) else null)
+            "capture/rgb/$name.png",size,lens,pose,depth,fullColor=photos != null,photoUv=photoUv,
+            photoSize=if (photos != null) listOf(image.width,image.height) else emptyList())
+        val selected = accept(Sample(record,colors,mm,quality)) ?: return null
+        selected.copy(originalJpeg=photos?.save(id,image.width,image.height,y,u,v))
     }
 } catch (_: NotYetAvailableException) { null }

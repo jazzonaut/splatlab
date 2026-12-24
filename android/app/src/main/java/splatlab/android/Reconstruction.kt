@@ -65,7 +65,7 @@ internal class Reconstruction : ViewModel() {
         cancelled = false
         step = 0
         budget = steps
-        status = "Preparing cameras and depth…"
+        status = "Getting your photos ready…"
         viewModelScope.launch {
             try {
                 val winner = withContext(Dispatchers.IO) {
@@ -85,10 +85,11 @@ internal class Reconstruction : ViewModel() {
                                 if (cancelled) throw TrainingStopped()
                                 step = pass.coerceAtLeast(0)
                                 status = when {
-                                    pass == -2 -> "Checking object and aligning views…"
+                                    pass == -3 -> "Matching details across photos…"
+                                    pass == -2 -> "Finding the object in each photo…"
                                     pass < 0 -> "Matching details across photos…"
-                                    pass == steps -> "Refining splat positions and sizes…"
-                                    pass == 0 -> "Preparing 3D geometry…"
+                                    pass == steps -> "Finishing the model…"
+                                    pass == 0 -> "Building the shape…"
                                     else -> "Refining colors…"
                                 }
                             }
@@ -99,13 +100,18 @@ internal class Reconstruction : ViewModel() {
                                 .put("skipped",result.omitted.size).put("adjusted",result.adjusted).put("textured",result.textured)
                                 .put("adaptive",result.adaptive).put("fixedMse",result.fixedMse)
                                 .put("initialMse",result.initialMse).put("bestMse",result.bestMse)
+                            result.stereo?.let { s ->
+                                output.resolve("poses.csv").writeText(s.poseCsv())
+                                info.put("tracks",s.tracks).put("refinedPoses",s.moved).put("stereoPixels",s.pixels)
+                                    .put("beforePx",s.beforePx).put("afterPx",s.afterPx).put("originals",s.originals)
+                            }
                             output.resolve("selection.json").writeText(info.toString())
                             result.pass
                         } else {
                             val count = prepareTraining(readScan(scan),input,output,steps,::saveImage)
                             ensureActive()
                             if (cancelled) return@withContext -1
-                            withContext(Dispatchers.Main) { status = "Training from $count depth points" }
+                            withContext(Dispatchers.Main) { status = "Building the model…" }
                             Log.i("SplatLab","Training $steps steps with $count seeds")
                             // Keep the cancellation signal alive until the blocking JNI call returns,
                             // including when the activity's ViewModel is cleared.
@@ -143,6 +149,8 @@ internal class Reconstruction : ViewModel() {
                         check(stage.mkdir())
                         check(meta.renameTo(stage.resolve(meta.name)))
                         check(best.renameTo(stage.resolve(best.name)))
+                        val poses = output.resolve("poses.csv")
+                        if (poses.isFile) check(poses.renameTo(stage.resolve(poses.name)))
                         val next = models.resolve("model-${System.currentTimeMillis()}")
                         check(stage.renameTo(next))
                         models.listFiles().orEmpty().filter { it.name.startsWith("model-") && it != next }
@@ -182,13 +190,15 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
     var cleanup by rememberSaveable { mutableStateOf(true) }
     var steps by rememberSaveable { mutableIntStateOf(if (native && !singleObject) 200 else 3) }
     HorizontalDivider()
-    Text("3D reconstruction",style = MaterialTheme.typography.titleMedium)
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    Text("3D model",style = MaterialTheme.typography.titleMedium)
     if (trainer.running) {
         BackHandler {}
         Text(trainer.status)
-        LinearProgressIndicator(progress = { trainer.step.toFloat()/trainer.budget },modifier = Modifier.fillMaxWidth())
-        Text(if (trainer.budget <= 8) "Pass ${trainer.step} of ${trainer.budget} · Keep SplatLab open" else "Step ${trainer.step} of ${trainer.budget} · Keep SplatLab open")
-        OutlinedButton(onClick = trainer::cancel) { Text("Cancel training") }
+        if (trainer.step == 0 || trainer.step == trainer.budget) LinearProgressIndicator(Modifier.fillMaxWidth())
+        else LinearProgressIndicator(progress = { trainer.step.toFloat()/trainer.budget },modifier = Modifier.fillMaxWidth())
+        Text("Keep SplatLab open while your model is being built.")
+        OutlinedButton(onClick = trainer::cancel) { Text("Cancel") }
     } else {
         if (trainer.current == scan.name && trainer.status.isNotBlank()) Text(trainer.status)
         if (result != null) {
@@ -197,6 +207,10 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
             val save = rememberLauncherForActivityResult(
                 ActivityResultContracts.CreateDocument("application/octet-stream")
             ) { uri -> if (uri != null) export(uri,model) }
+            Button({ open(model) },Modifier.fillMaxWidth()) { Text("View 3D model") }
+            if (info.optBoolean("cleanup") && !info.optBoolean("segmented"))
+                Text("The background may still be visible. Try selecting the object in a photo.")
+            if (advanced) {
             val best = info.getInt("step")
             val label = when {
                 info.optString("engine") != "cpu" -> "Best step $best"
@@ -206,34 +220,38 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
             if (info.optString("geometry") == "photo-silhouettes") Text("Shape from photo outlines")
             if (info.optString("geometry") == "multi-view-rgb") Text("Estimated from photos")
             Text("$label · ${info.getInt("splats")} splats")
+            if (info.has("stereoPixels")) {
+                Text("${info.optInt("refinedPoses")} poses refined · ${info.optInt("stereoPixels")} stereo samples",
+                    style=MaterialTheme.typography.bodySmall)
+            }
             if (info.optBoolean("segmented")) {
                 Text("Object cleanup · "+info.optInt("skipped")+" skipped"+if (info.optInt("aligned") > 0) " · "+info.optInt("aligned")+" aligned" else "",
                     style=MaterialTheme.typography.bodySmall)
-            }
-            if (info.optBoolean("cleanup") && !info.optBoolean("segmented")) {
-                Text("Used the recorded scene or depth selection. No consistent foreground found.",style=MaterialTheme.typography.bodySmall)
             }
             if (info.optBoolean("textured")) Text("Detail from matching view",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("loopCorrected")) Text("Adjusted return drift",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("adjusted")) Text("Refined geometry",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("adaptive")) Text("Adaptive splat sizes",color=labColors.primary,style=MaterialTheme.typography.bodySmall)
-            Button({ open(model) }) { Text("View reconstruction") }
             OutlinedButton({ save.launch("${scan.name}-model.ply") }) { Text("Export splat PLY") }
-        }
-        if (!hasDepth) Text("No depth recorded. Try estimating 3D from overlapping photos. This needs sideways movement and visible details.",style = MaterialTheme.typography.bodyMedium)
-        else if (!native) Text("On-device CPU · Fits the model across views",style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (n in if (native) listOf(3,200,2000) else listOf(3,8)) {
-                FilterChip(steps == n,{ steps = n },{ Text(if (n <= 8) "$n passes" else "$n steps") })
             }
         }
-        if (singleObject && steps <= 8) {
-            FilterChip(cleanup,{ cleanup = !cleanup },{ Text(if (cleanup) "Object cleanup on" else "Object cleanup off") })
-            Text("Photo fitting works best with one colorful object on a plain surface. Turn off to use the original selection or scene.",
-                style=MaterialTheme.typography.bodySmall)
+        if (result == null) Text(if (!hasDepth) "The app will look for matching details in your photos. This works best if you moved sideways."
+            else "Turn these photos into a model you can rotate and zoom.",style=MaterialTheme.typography.bodyMedium)
+        TextButton({ advanced = !advanced }) { Text(if (advanced) "Hide model options" else "Model options") }
+        if (advanced) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (n in if (native) listOf(3,200,2000) else listOf(3,8)) {
+                    FilterChip(steps == n,{ steps = n },{ Text(if (n <= 8) "$n passes" else "$n steps") })
+                }
+            }
+            if (singleObject && steps <= 8) {
+                FilterChip(cleanup,{ cleanup = !cleanup },{ Text(if (cleanup) "Object cleanup on" else "Object cleanup off") })
+                Text("Photo fitting works best with one colorful object on a plain surface. Turn off to use the original selection or scene.",
+                    style=MaterialTheme.typography.bodySmall)
+            }
         }
-        Button({ trainer.start(scan,models,steps,singleObject && cleanup,if (cleanup) pick else null) }) {
-            Text(if (result == null) "Reconstruct" else "Reconstruct again")
-        }
+        val start = { trainer.start(scan,models,steps,singleObject && cleanup,if (cleanup) pick else null) }
+        if (result == null) Button(start,Modifier.fillMaxWidth()) { Text("Build 3D model") }
+        else OutlinedButton(start,Modifier.fillMaxWidth()) { Text("Build again") }
     }
 }

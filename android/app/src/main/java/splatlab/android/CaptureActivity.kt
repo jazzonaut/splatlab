@@ -5,14 +5,10 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.widget.Toast
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.Alignment
 import android.opengl.GLSurfaceView
 import android.os.Bundle
@@ -23,10 +19,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.background
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.CameraConfig
+import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Session
 import kotlinx.coroutines.*
@@ -46,11 +47,23 @@ internal fun saveImage(file: File, sample: Sample) {
     }
 }
 
+// ARCore lists preferred configurations first. Keep its ordering on ties.
+internal fun selectCaptureCamera(session: Session) {
+    val configs = session.getSupportedCameraConfigs(CameraConfigFilter(session)
+        .setFacingDirection(CameraConfig.FacingDirection.BACK))
+    val best = configs.maxByOrNull { it.imageSize.width.toLong()*it.imageSize.height } ?: return
+    session.cameraConfig = best
+}
+
 class CaptureActivity : ComponentActivity() {
+    private var photos: CapturePhotos? = null
+    private var saveJob: Job? = null
     private var installRequested = false
     private var renderer: CameraRenderer? = null
     private var preview by mutableStateOf<GLSurfaceView?>(null)
-    private var status by mutableStateOf("Starting ARCore…")
+    private var status by mutableStateOf(CameraCue("Starting the camera…",interrupted=true))
+    private var earlySave by mutableStateOf(false)
+    private var details by mutableStateOf(false)
     private var running by mutableStateOf(false)
     private var captureEnded by mutableStateOf(false)
 
@@ -66,7 +79,8 @@ class CaptureActivity : ComponentActivity() {
     private var showPreview get() = previewChoice.value
         set(value) { previewChoice.value = value }
     private var draft by mutableStateOf<PhotoDraft?>(null)
-    private var coverage by mutableStateOf(true)
+    private var showGaps by mutableStateOf(true)
+    private var coverage by mutableStateOf(false)
     private var progress by mutableStateOf(GuideProgress())
     private var stats by mutableStateOf(CoverageStats(0,0,0,0,0))
     private var overlay by mutableIntStateOf(0)
@@ -122,7 +136,48 @@ class CaptureActivity : ComponentActivity() {
             MaterialTheme(colorScheme = labColors) {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.safeDrawingPadding().padding(8.dp)) {
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().zIndex(1f).background(labColors.surface),verticalAlignment=Alignment.CenterVertically) {
+                            TextButton(::requestExit,enabled=!saving) { Text("Back") }
+                            Text(recording.mode,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall,maxLines=2)
+                            GuideButton(ScanMode.from(recording.mode)) { setRecording(false) }
+                            Box {
+                                var menu by remember { mutableStateOf(false) }
+                                TextButton({ menu = true },enabled=!saving) { Text("Options") }
+                                DropdownMenu(menu,{ menu=false }) {
+                                    DropdownMenuItem(text={ Text(if (autoFocus) "Use fixed focus" else "Use autofocus") },
+                                        enabled=!configuring,onClick={ menu=false; cameraControl(auto=!autoFocus) })
+                                    if (objectMode) DropdownMenuItem(
+                                        text={ Text(if (showGaps && !coverage && overlay == 0) "Hide stripes" else "Show stripes") },
+                                        onClick={
+                                            showGaps = !showGaps || coverage || overlay != 0
+                                            overlay = 0
+                                            coverage = false
+                                            renderer?.overlay = 0
+                                            renderer?.showCoverage = false
+                                            renderer?.showGaps = showGaps
+                                            menu=false
+                                        })
+                                    DropdownMenuItem(text={ Text(if (coverage && overlay == 0) "Hide coverage dots" else "Show coverage dots") },
+                                        onClick={
+                                            coverage = !coverage || overlay != 0
+                                            overlay = 0
+                                            renderer?.overlay = 0
+                                            renderer?.showCoverage = coverage
+                                            menu=false
+                                        })
+                                    for ((i,label) in listOf("Camera view","Depth view","Depth confidence").withIndex()) {
+                                        DropdownMenuItem(text={ Text(label) },onClick={
+                                            overlay=i
+                                            renderer?.overlay=i
+                                            menu=false
+                                        })
+                                    }
+                                    HorizontalDivider()
+                                    DropdownMenuItem(text={ Text("Scan details") },onClick={ menu=false; details=true })
+                                }
+                            }
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                             preview?.let { surface ->
                                 AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize()
                                     .pointerInput(running,hasFrames,saving,configuring) {
@@ -137,68 +192,86 @@ class CaptureActivity : ComponentActivity() {
                                             }
                                         }
                                     })
+                                if (objectMode && selection.count == 0 && !hasFrames && !saving)
+                                    FramingGuide(Modifier.matchParentSize())
                                 if (objectMode) SelectionOverlay(selection,picker,!hasFrames && !running && !saving)
-                                Row(Modifier.align(Alignment.TopCenter).padding(8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton({ cameraControl(auto = !autoFocus) },enabled = !configuring && !saving) {
-                                        Text(if (autoFocus) "Auto focus" else "Fixed focus")
-                                    }
+                                Row(Modifier.align(Alignment.TopStart).padding(6.dp),
+                                    horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                     if (hasTorch) FilledTonalButton({ cameraControl(light = !torch) },
-                                        enabled = !configuring && !saving) {
-                                        Text(if (torch) "Torch on" else "Torch off")
-                                    }
+                                        enabled = !configuring && !saving) { Text(if (torch) "Light on" else "Light off") }
+                                    if (overlay != 0 || coverage) FilledTonalButton({
+                                        overlay = 0
+                                        coverage = false
+                                        renderer?.overlay = 0
+                                        renderer?.showCoverage = false
+                                    }) { Text("Camera view") }
+                                }
+                                if (!saving && hasFrames) FilledTonalButton({ showPreview=!showPreview },
+                                    Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                                    Text(when {
+                                        !showPreview -> "3D preview"
+                                        recording.isRoom -> "Room map"
+                                        else -> "Hide preview"
+                                    })
                                 }
                                 if (showPreview && hasFrames && !saving) renderer?.let {
                                     CapturePreview(it,objectMode && !recording.simulated,
                                         Modifier.align(Alignment.TopEnd).padding(top=64.dp,end=10.dp)
                                             .width(if (running) 140.dp else 190.dp)) { result -> draft = result }
                                 }
+                                if (hasFrames && !saving && showGaps && !coverage && overlay == 0 && status.striped) {
+                                    Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                                        shape=MaterialTheme.shapes.medium,color=labColors.surface.copy(alpha=.94f)) {
+                                        Text("Show striped areas from another angle",Modifier.padding(10.dp),
+                                            style=MaterialTheme.typography.labelMedium)
+                                    }
+                                }
                                 if (!showPreview && !saving) progress.room?.let { map ->
                                     RoomPlan(map,Modifier.align(Alignment.TopEnd).padding(top=64.dp,end=10.dp)
                                         .width(if (running) 148.dp else 206.dp),compact=running)
                                 }
-                                if (stats.frames > 0) {
-                                    LiveStats(stats,progress,ScanMode.from(recording.mode),
-                                        draft?.takeIf { showPreview && it.frames == stats.frames },coverage && overlay == 0,Modifier.align(Alignment.BottomCenter).padding(10.dp))
-                                } else if (!objectMode && !autoFocus && !running && !saving) {
-                                    Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp),
-                                        shape = MaterialTheme.shapes.medium,color = labColors.surface.copy(alpha=.85f)) {
-                                        Text("Center your subject and tap for autofocus",Modifier.padding(8.dp),
-                                            style = MaterialTheme.typography.bodySmall)
-                                    }
+                            }
+                        }
+                        val mode = ScanMode.from(recording.mode)
+                        val currentDraft = draft?.takeIf { showPreview && it.frames == stats.frames }
+                        val cue = if (selection.warning != null && !status.interrupted)
+                            CameraCue(if (selection.count == 0) "Choose Use scene to skip selection." else "Choose Keep boxes to continue.",warning=true) else status
+                        ScanCoach(mode,stats.frames,progress,cue,running,saving,selection.count > 0,
+                            running && currentDraft?.latestMatched == false)
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            if (!captureEnded) Button(enabled = preview != null && !saving && (running || selection.warning == null),
+                                onClick = { setRecording(!running) },modifier=Modifier.weight(1f).heightIn(min=50.dp)) {
+                                Text(when { running -> "Pause"; hasFrames -> "Resume"; else -> "Start scanning" })
+                            }
+                            if (hasFrames) {
+                                val saveAction = {
+                                    if (stats.frames < 4) {
+                                        setRecording(false)
+                                        earlySave = true
+                                    } else save()
+                                }
+                                if (captureEnded || !running && stats.frames >= 4) {
+                                    Button(saveAction,Modifier.weight(1f).heightIn(min=50.dp),enabled=!saving) { Text("Save scan") }
+                                } else {
+                                    OutlinedButton(saveAction,Modifier.weight(1f).heightIn(min=50.dp),enabled=!saving) { Text("Save scan") }
                                 }
                             }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(onClick = ::requestExit, enabled = !saving) { Text("Back") }
-                            val modes = listOf("RGB","Depth","Confidence")
-                            if (renderer != null) {
-                                OutlinedButton(onClick = {
-                                    overlay = (overlay+1)%3
-                                    renderer?.overlay = overlay
-                                },contentPadding = PaddingValues(horizontal = 12.dp)) { Text(modes[overlay]) }
-                                FilterChip(coverage && overlay == 0,{
-                                    coverage = !coverage || overlay != 0
-                                    overlay = 0
-                                    renderer?.overlay = 0
-                                    renderer?.showCoverage = coverage
-                                },{ Text("Coverage") })
-                                GuideButton { setRecording(false) }
-                            }
-                        }
-                        Text(if (saving) "Saving locally…" else status, minLines = 3, maxLines = 3,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodyMedium)
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-                            Button(enabled = preview != null && !saving && !captureEnded && (running || selection.warning == null), onClick = {
-                                setRecording(!running)
-                            }) { Text(if (running) "Pause" else "Record") }
-                            OutlinedButton(enabled = hasFrames && !saving, onClick = ::save) {
-                                Text("Save scan")
-                            }
-                            FilterChip(showPreview,{ showPreview = !showPreview },{ Text(if (recording.isRoom && showPreview) "Map" else "3D preview") },enabled = preview != null && !saving)
-                        }
                     }
+                    if (earlySave) AlertDialog(onDismissRequest={ earlySave=false },
+                        title={ Text("Save without a 3D model?") },
+                        text={ Text("A 3D model needs at least four photos from different positions. You can still save these photos.") },
+                        confirmButton={ TextButton({ earlySave=false; setRecording(true) },enabled=!captureEnded) { Text("Resume scan") } },
+                        dismissButton={ TextButton({ earlySave=false; save() }) { Text("Save anyway") } })
+                    if (details) AlertDialog(onDismissRequest={ details=false },
+                        title={ Text("Scan details") },
+                        text={
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                Text(status.detail)
+                                LiveStats(stats,progress,ScanMode.from(recording.mode),
+                                    draft?.takeIf { showPreview && it.frames == stats.frames },true,Modifier)
+                            }
+                        },confirmButton={ TextButton({ details=false }) { Text("Close") } })
                     if (discard) AlertDialog(onDismissRequest = { discard = false },
                         title = { Text("Discard this recording?") },
                         confirmButton = { TextButton(onClick = { finish() }) { Text("Discard") } },
@@ -220,7 +293,7 @@ class CaptureActivity : ComponentActivity() {
             if (renderer == null) {
                 val graphics = getSystemService(android.app.ActivityManager::class.java)
                 if (graphics.deviceConfigurationInfo.reqGlEsVersion < 0x30000) {
-                    status = "Live capture requires OpenGL ES 3. Replay is still available."
+                    status = CameraCue("This device can only open saved scans.",interrupted=true)
                     return
                 }
                 val ar = ArCoreApk.getInstance()
@@ -230,6 +303,10 @@ class CaptureActivity : ComponentActivity() {
                 }
                 val session = Session(this)
                 try {
+                    if (!recording.simulated) {
+                        selectCaptureCamera(session)
+                        photos = CapturePhotos(cacheDir)
+                    }
                     val mode = when {
                         recording.simulated -> Config.DepthMode.DISABLED
                         session.isDepthModeSupported(Config.DepthMode.AUTOMATIC) -> Config.DepthMode.AUTOMATIC
@@ -254,7 +331,7 @@ class CaptureActivity : ComponentActivity() {
                         session.configure(config)
                     }
                     autoFocus = session.config.focusMode == Config.FocusMode.AUTO
-                    renderer = CameraRenderer(session,mode,recording,
+                    renderer = CameraRenderer(session,mode,recording,photos,
                         { window.decorView.display?.rotation ?: 0 },picker) { text, snapshot, direction ->
                         runOnUiThread {
                             captureEnded = snapshot.frames >= recording.limit || renderer?.failed == true
@@ -266,13 +343,15 @@ class CaptureActivity : ComponentActivity() {
                         }
                     }.also { it.suggestTorch = hasTorch }
                 } catch (e: Exception) {
+                    photos?.close()
+                    photos = null
                     session.close()
                     throw e
                 }
             }
             startPreview()
         } catch (e: Exception) {
-            status = "ARCore unavailable (${e.javaClass.simpleName}). Return to the library to replay scans."
+            status = CameraCue("Camera unavailable. Go back and try again.",e.javaClass.simpleName,interrupted=true)
         }
     }
 
@@ -303,6 +382,10 @@ class CaptureActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        photos?.let { store ->
+            val job = saveJob
+            if (job == null) store.close() else job.invokeOnCompletion { store.close() }
+        }
         renderer?.session?.let { session -> Thread { session.close() }.start() }
         super.onDestroy()
     }
@@ -310,21 +393,24 @@ class CaptureActivity : ComponentActivity() {
     private fun save() {
         stopPreview()
         if (recording.frames.isEmpty()) {
-            status = "Record a tracked frame first"
+            status = CameraCue("Take a photo first.",warning=true)
             startPreview()
             return
         }
         saving = true
-        lifecycleScope.launch {
+        saveJob = lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 val prefix = if (recording.simulated) "sim-" else ""
                 runCatching { saveRecording(filesDir.resolve("scans"),prefix+System.currentTimeMillis(),recording) }
             }
             if (result.isSuccess) {
+                val message = if (recording.frames.size < 4) "Photos saved to your library."
+                    else "Scan saved. Open it in your library to build a 3D model."
+                android.widget.Toast.makeText(this@CaptureActivity,message,android.widget.Toast.LENGTH_LONG).show()
                 finish()
             } else {
                 saving = false
-                status = "Save failed. Free some space and try again."
+                status = CameraCue("Free up space and try saving again.",warning=true)
             }
         }
     }
@@ -335,68 +421,15 @@ internal fun LiveStats(stats: CoverageStats, progress: GuideProgress, mode: Scan
     Surface(modifier.widthIn(max = 480.dp).fillMaxWidth(),shape = MaterialTheme.shapes.large,
         color = labColors.surface.copy(alpha=.91f)) {
         Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            if (mode != ScanMode.FREE) {
-                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    if (mode == ScanMode.FULL) {
-                        Canvas(Modifier.size(42.dp).padding(2.dp)) {
-                            for (i in 0 until SECTORS) {
-                                val active = progress.sectors and (1 shl i) != 0
-                                drawArc(if (i == progress.current) Color.White else if (active) labColors.primary else labColors.outline,
-                                    -90f-i*15f-6f,12f,false,style=Stroke(4.dp.toPx()))
-                            }
-                        }
-                    }
-                    val detail = when (mode) {
-                        ScanMode.ROOM -> progress.room?.let { "Up "+it.upper.countOneBits()+" · Down "+it.lower.countOneBits() } ?: "Walk slowly"
-                        ScanMode.SURFACE -> "${stats.lateralCm} cm across"
-                        ScanMode.PARTIAL -> "${progress.angle}° view spread"
-                        ScanMode.FULL -> "${progress.directions}/$SECTORS directions" +
-                            if (progress.extra > 0) " · +${progress.extra} tilted" else ""
-                        else -> ""
-                    }
-                    Text("${mode.title} · $detail",style=MaterialTheme.typography.labelLarge,color=labColors.primary)
-                }
-            }
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                for (value in listOf("${stats.frames}/${mode.frameLimit} frames","${stats.samples} dots","${stats.spanCm} cm span")) {
-                    Text(value,style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.Bold)
-                }
-            }
+            Text("${mode.title} · ${stats.frames} of ${mode.frameLimit} photos")
+            Text("${stats.samples} depth samples · ${stats.spanCm} cm span")
+            Text("${stats.lateralCm} cm sideways · ${progress.angle}° between views")
             if (draft != null) {
-                Text(draft.advice(mode,progress),style=MaterialTheme.typography.labelLarge,color=labColors.primary)
-                Text("Draft · "+draft.matched+" views · "+draft.percent+"% of visible area revisited",
-                    style=MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                    for ((label,tint) in listOf("Revisited" to Color(0xff29ff82),"One angle" to Color(0xffffc22b),
-                        "Unclear" to Color(0xffb0bacc))) {
-                        Text("● "+label,color=tint,style=MaterialTheme.typography.labelSmall)
-                    }
-                }
+                Text("${draft.matched} matched photos · ${draft.percent}% of visible area revisited")
             } else if (showCoverage) {
-                val percent = stats.percent
-                if (percent == null) {
-                    if (mode != ScanMode.SURFACE) Text("Photo matching · ${stats.lateralCm} cm sideways",style=MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(progress={ (stats.lateralCm/10f).coerceAtMost(1f) },modifier=Modifier.fillMaxWidth())
-                    Text(when {
-                        stats.lateralCm < 10 -> "Aim for 10 cm of sideways movement"
-                        stats.frames < 4 -> "Capture at least four overlapping views"
-                        else -> "No live depth · Try reconstruction after saving"
-                    },style=MaterialTheme.typography.bodySmall)
-                } else {
-                    val green = Color(0xff29ff82)
-                    Text("$percent% of depth dots revisited",style=MaterialTheme.typography.bodyMedium)
-                    LinearProgressIndicator(progress={ percent/100f },modifier=Modifier.fillMaxWidth(),color=green)
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                        for ((color,label) in listOf(green to "Multi-angle",Color(0xffffc22b) to "One angle",
-                                Color(0xffff4752) to "Weak")) {
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).background(color,CircleShape))
-                                Text(label,Modifier.padding(start=5.dp),style=MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                }
+                Text(stats.percent?.let { "$it% of depth points seen from several angles" } ?: "No depth points yet")
             }
+            Text("These measurements only cover what the camera has seen.",style=MaterialTheme.typography.bodySmall)
         }
     }
 }

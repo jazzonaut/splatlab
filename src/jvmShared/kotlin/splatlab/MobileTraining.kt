@@ -6,13 +6,13 @@ import kotlin.math.*
 internal data class MobileView(val frame: Frame, val target: DoubleArray)
 internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String,
                                  val adaptive: Boolean, val fixedMse: Double, val omitted: List<Int> = emptyList(),
-                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false, val textured: Boolean = false, val loopCorrected: Boolean = false)
+                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false, val textured: Boolean = false, val loopCorrected: Boolean = false, val stereo: StereoStats? = null)
 
 // Reduce rasterization cost while preserving pixel-center calibration.
 internal fun trainingView(sample: Sample, simulated: Boolean, original: Sample?): MobileView {
     val f = sample.frame
     val (w,h) = f.imageSize
-    val limit = if (f.objectCrop && !simulated) 160 else 96
+    val limit = if (simulated) 96 else if (f.objectCrop) 480 else 192
     val factor = (max(w,h)+limit-1)/limit
     val width = w/factor
     val height = h/factor
@@ -54,9 +54,9 @@ private class Seed {
 }
 
 // Merge the entire grid when full so later camera views still contribute.
-private class MobileGrid(cropped: Boolean = false, room: Boolean = false) {
-    private val limit = if (room) SplatModel.LIMIT else 8192
-    var size = if (room) .06 else if (cropped) .005 else .025
+private class MobileGrid(cropped: Boolean = false, room: Boolean = false, private val detailedRoom: Boolean = false) {
+    private val limit = if (detailedRoom) SplatModel.LIMIT else if (room) 16384 else 8192
+    var size = if (detailedRoom) .03 else if (room) .06 else if (cropped) .005 else .025
     var cells = linkedMapOf<Voxel,Seed>()
 
     private fun cell(p: Vec): Seed {
@@ -135,7 +135,7 @@ private class MobileGrid(cropped: Boolean = false, room: Boolean = false) {
             while (cells.size > limit) {
                 val previous = cells
                 cells = linkedMapOf()
-                size *= 2
+                size *= if (detailedRoom) 1.25 else 2.0
                 for (s in previous.values) {
                     cell(s.position*(1/s.weight)).add(s.position,s.weight,s.r,s.g,s.b)
                 }
@@ -167,7 +167,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     }
     val cropped = frames.first().objectCrop
     require(frames.all { it.objectCrop == cropped })
-    var grid = MobileGrid(cropped,source.isRoom)
+    var grid = MobileGrid(cropped,source.isRoom,source.isRoom && !simulated)
     val training = mutableListOf<MobileView>()
     val validation = mutableListOf<MobileView>()
     val seen = mutableSetOf<String>()
@@ -175,8 +175,8 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     val holdout = if (source.isRoom && frames.size > 40)
         List(8) { (2*it+1)*frames.size/16 }.toSet() else mobileHoldout(frames)
     val available = frames.indices.filterNot { it in holdout }
-    val colorViews = if (source.isRoom && available.size > 32)
-        List(32) { available[it*available.lastIndex/31] }.toSet() else available.toSet()
+    val colorViews = if (source.isRoom && available.size > 40)
+        List(40) { available[it*available.lastIndex/39] }.toSet() else available.toSet()
     val correction = roomCorrection(source,holdout) { progress(0) }
     val objectMode = (source as? ScanDirectory)?.manifest?.mode in listOf("Partial object","Full object","Object")
     if (cleanup && !simulated && (objectMode || cropped) && frames.all { it.objectCount <= 1 }) {
@@ -186,18 +186,30 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     val fit = if (cleanup && cropped && !simulated && frames.all { it.depth != null && it.objectCount <= 1 }) {
         refineObjects(source,holdout) { progress(-2) }
     } else null
+    val fusion = if (source.isRoom && !simulated) RoomFusion() else null
+    val scenePhotos = !simulated && !cropped && source is ScanDirectory && frames.any { it.photoSize.isNotEmpty() }
+    val stereo = if ((fusion != null || scenePhotos) && source is ScanDirectory)
+        SceneStereo(source,holdout,correction) { progress(-3) } else null
     for (index in frames.indices) {
         progress(0)
-        val sample = if (fit == null) source.read(index).corrected(correction,index,frames.lastIndex) else fit.samples[index] ?: continue
+        val sample = when {
+            fit != null -> fit.samples[index] ?: continue
+            index in holdout -> source.read(index).corrected(correction,index,frames.lastIndex)
+            else -> stereo?.read(index) ?: source.read(index).corrected(correction,index,frames.lastIndex).let {
+                if (scenePhotos && it.frame.depth?.source != "arcore-features")
+                    source.detail(index,it) else it
+            }
+        }
         // Train colors only on foreground. Score against all observed pixels,
         // including the background that should be transparent after cleanup.
         val observed = if (fit == null) null else if (index in holdout) fit.originals[index] else sample
         if (index in holdout) {
             validation.add(trainingView(sample,simulated,observed))
         } else {
+            val fresh = sample.frame.depth?.let { seen.add(it.timestampNs) } == true
+            val aligned = if (fresh && fusion != null) fusion.accept(sample) else sample
             if (index in colorViews) training.add(trainingView(sample,simulated,observed))
-            val depth = sample.frame.depth
-            if (depth != null && seen.add(depth.timestampNs)) grid.add(sample)
+            if (fresh) grid.add(aligned)
         }
     }
     require(!cropped || grid.cells.size >= 32) { "Too few points in the box. Reposition it or improve lighting and try again." }
@@ -303,7 +315,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     var fixedPass = winner
     var refined = fixed
     var lowest = score(fixed)
-    for (factor in listOf(.6,.8)) {
+    for (factor in if (fusion == null) listOf(.6,.8) else listOf(.6,.8,1.2,1.4,1.6,1.8)) {
         val candidate = fixed.resized(DoubleArray(scales.size) { scales[it]*factor })
         val error = score(candidate)
         if (error < lowest) {
@@ -405,7 +417,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     }
     val omitted = if (fit == null) emptyList() else frames.indices.filterNot { it in fit.samples }.map { frames[it].frameId }
     return MobileResult(grid.cells.size,fixedPass,initial,best,geometry,adaptive && !textured,fixedMse,omitted,
-        fit?.aligned ?: 0,fit != null,adjusted,silhouette,textured,loopCorrected=correction != null)
+        fit?.aligned ?: 0,fit != null,adjusted,silhouette,textured,loopCorrected=correction != null,stereo=stereo?.stats)
 }
 
 /** Single-worker preview. Inputs are append-only snapshots taken on the capture thread. */

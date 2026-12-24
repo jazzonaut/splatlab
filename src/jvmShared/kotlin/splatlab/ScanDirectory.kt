@@ -51,8 +51,27 @@ open class ScanDirectory(directory: File, private val decode: (File, Int, Int) -
         }
     }
 
+    private fun original(index: Int) = "capture/originals/"+frames[index].frameId.toString().padStart(6,'0')+".jpg"
+
+    internal fun detail(index: Int, sample: Sample): Sample {
+        if (!root.resolve(original(index)).isFile) return sample
+        val file = input(original(index))
+        val (w,h) = jpegSize(file) ?: return sample
+        if (w <= 0 || h <= 0 || w.toLong()*h > 100_000_000) return sample
+        return decodeOriginal(sample,file,w,h)
+    }
+
+    protected open fun decodeOriginal(sample: Sample,file: File,w: Int,h: Int): Sample {
+        return registeredDetail(sample,w,h,decode(file,w,h))
+    }
+
+    internal fun hasTexture(index: Int): Boolean {
+        val uv = frames[index].photoUv
+        return uv.size == 6 && uv.all { it.isFinite() } && root.resolve(original(index)).isFile
+    }
+
     internal fun copyPhoto(index: Int,output: java.io.OutputStream) {
-        input(frames[index].rgb).inputStream().use { it.copyTo(output) }
+        input(if (hasTexture(index)) original(index) else frames[index].rgb).inputStream().use { it.copyTo(output) }
     }
 
     override fun read(index: Int): Sample {

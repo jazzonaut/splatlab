@@ -22,9 +22,10 @@ class LibraryRemovalTest {
         val recording = Recording("Partial object")
         val sample = orbitRecording().read(0)
         fun plane(w: Int,h: Int) = Raster(ByteBuffer.wrap(ByteArray(w*h) { 127 }),w,1)
-        val jpeg = originalPhoto(640,480,plane(640,480),plane(320,240),plane(320,240))
-        recording.append(sample.copy(frame=sample.frame.copy(fullColor=true),originalJpeg=jpeg))
-        val scan = saveRecording(scans,id,recording)
+        val store = CapturePhotos(root)
+        val jpeg = store.save(1,640,480,plane(640,480),plane(320,240),plane(320,240))
+        recording.append(sample.copy(frame=sample.frame.copy(fullColor=true,photoSize=listOf(640,480)),originalJpeg=jpeg))
+        val scan = try { saveRecording(scans,id,recording) } finally { store.close() }
         val photo = scan.resolve("capture/originals/000001.jpg")
         val bitmap = BitmapFactory.decodeFile(photo.path)
         assertEquals(640,bitmap.width)

@@ -29,11 +29,15 @@ class ReconstructionDeviceTest {
         try {
             ui.activityRule.scenario.recreate()
             ui.onNodeWithText("Scan $id").performScrollTo().performClick()
-            ui.waitUntil(10000) { ui.onAllNodesWithText("Reconstruct").fetchSemanticsNodes().isNotEmpty() }
-            if (cpu) ui.onNodeWithText("3 passes").performScrollTo().performClick()
-            ui.onNodeWithText("Reconstruct").performScrollTo().performClick()
+            ui.waitUntil(10000) { ui.onAllNodesWithText("Build 3D model").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("3 passes").assertDoesNotExist()
+            if (cpu) {
+                ui.onNodeWithText("Model options").performScrollTo().performClick()
+                ui.onNodeWithText("3 passes").performScrollTo().performClick()
+            }
+            ui.onNodeWithText("Build 3D model").performScrollTo().performClick()
             ui.waitUntil(180000) {
-                ui.onAllNodesWithText("View reconstruction").fetchSemanticsNodes().isNotEmpty()
+                ui.onAllNodesWithText("View 3D model").fetchSemanticsNodes().isNotEmpty()
             }
             val model = models.listFiles()!!.single()
             val meta = JSONObject(model.resolve("selection.json").readText())
@@ -49,8 +53,8 @@ class ReconstructionDeviceTest {
             val count = model.resolve("best.ply").inputStream().use { SplatModel.read(it).count }
             assertEquals(meta.getInt("splats"),count)
             ui.activityRule.scenario.recreate()
-            ui.waitUntil(10000) { ui.onAllNodesWithText("View reconstruction").fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithText("View reconstruction").performScrollTo().performClick()
+            ui.waitUntil(10000) { ui.onAllNodesWithText("View 3D model").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("View 3D model").performScrollTo().performClick()
             ui.waitUntil(10000) { ui.onAllNodesWithText("$count splats").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("Reset").assertIsEnabled()
         } finally {

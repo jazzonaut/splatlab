@@ -26,7 +26,7 @@ internal fun RoomPlan(map: RoomMap, modifier: Modifier, compact: Boolean = false
     }
     Surface(modifier,shape=MaterialTheme.shapes.medium,color=dark.copy(alpha=.95f)) {
         Column(Modifier.padding(8.dp)) {
-            Text("Room · "+map.directions+"/12",style=MaterialTheme.typography.labelLarge,color=teal)
+            Text("Room map",style=MaterialTheme.typography.labelLarge,color=teal)
             Canvas(Modifier.fillMaxWidth().aspectRatio(1f).semantics {
                 contentDescription = "Top-down room coverage, "+map.directions+" of 12 directions"
             }) {
@@ -41,7 +41,11 @@ internal fun RoomPlan(map: RoomMap, modifier: Modifier, compact: Boolean = false
                     drawLine(grid,center+Offset(offset,-edge),center+Offset(offset,edge))
                     drawLine(grid,center+Offset(-edge,offset),center+Offset(edge,offset))
                 }
-                for (cell in map.surfaces) drawCircle(if (cell.repeated) teal else gold,max(1.dp.toPx(),m*.06f),xy(cell.point))
+                for (cell in map.surfaces) {
+                    val radius = max(1.5.dp.toPx(),m*.06f)
+                    if (cell.repeated) drawCircle(teal,radius,xy(cell.point))
+                    else drawCircle(gold,radius,xy(cell.point),style=Stroke(1.dp.toPx()))
+                }
                 for (i in 1 until map.path.size)
                     drawLine(Color(0xff8daaff),xy(map.path[i-1]),xy(map.path[i]),2.dp.toPx())
                 for (i in 0 until ROOM_SECTORS) {
@@ -61,12 +65,11 @@ internal fun RoomPlan(map: RoomMap, modifier: Modifier, compact: Boolean = false
                 drawPath(arrow,Color(0xff94afff))
                 drawPath(arrow,dark,style=Stroke(1.dp.toPx()))
             }
-            Text("Grid "+max(1,extent/8)+" m · "+(map.fromStart*10).roundToInt()/10.0+" m away",
-                style=MaterialTheme.typography.labelSmall,color=Color.White)
+            Text("You are at the arrow",style=MaterialTheme.typography.labelSmall,color=Color.White)
             if (!compact) {
-                Text("White start · Blue path",style=MaterialTheme.typography.labelSmall,color=Color.White)
-                Text("Amber once · Green revisited",style=MaterialTheme.typography.labelSmall,color=teal)
-                Text("Height bands · "+map.upper.countOneBits()+" up / "+map.lower.countOneBits()+" down",
+                Text("Start at the white dot",style=MaterialTheme.typography.labelSmall,color=Color.White)
+                Text("Yellow dots need another view",style=MaterialTheme.typography.labelSmall,color=teal)
+                Text("Blank areas may need photos",
                     style=MaterialTheme.typography.labelSmall,color=Color.White)
             }
         }

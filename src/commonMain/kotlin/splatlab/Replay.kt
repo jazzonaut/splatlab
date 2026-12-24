@@ -49,7 +49,10 @@ data class Frame(val frameId: Int, val segment: Int, val timestampNs: String,
                  val cameraId: String, val tracking: String, val rgb: String,
                  val imageSize: List<Int>, val intrinsicsPx: Lens,
                  val scanFromCameraGL: Pose, val depth: Depth?, val objectCrop: Boolean = false, val objectCount: Int = 0,
-                 val fullColor: Boolean = false)
+                 val fullColor: Boolean = false,
+                 // Normalized JPEG coordinates at the first, top-right and bottom-left grid samples.
+                 val photoUv: List<Float> = emptyList(),
+                 val photoSize: List<Int> = emptyList())
 
 data class Sample(val frame: Frame, val colors: IntArray, val mm: IntArray, val confidence: ByteArray,
                   val originalJpeg: (() -> ByteArray)? = null)

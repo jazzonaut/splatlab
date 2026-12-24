@@ -231,12 +231,28 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-fun readScan(folder: File) = ScanDirectory(folder) { file,w,h ->
+private fun cameraPixels(file: File,w: Int,h: Int): IntArray {
     val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
     try {
         require(bitmap.width == w && bitmap.height == h)
-        IntArray(w*h).also { bitmap.getPixels(it,0,w,0,0,w,h) }
+        return IntArray(w*h).also { bitmap.getPixels(it,0,w,0,0,w,h) }
     } finally { bitmap.recycle() }
+}
+
+fun readScan(folder: File): ScanDirectory = object : ScanDirectory(folder,::cameraPixels) {
+    // Limit temporary bitmap memory while retaining the complete JPEG on disk.
+    override fun decodeOriginal(sample: Sample,file: File,w: Int,h: Int): Sample {
+        val options = BitmapFactory.Options()
+        var factor = 1
+        while (maxOf(w,h)/factor >= 1920) factor *= 2
+        options.inSampleSize = factor
+        val image = BitmapFactory.decodeFile(file.path,options) ?: return sample
+        try {
+            val pixels = IntArray(image.width*image.height)
+            image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
+            return registeredDetail(sample,image.width,image.height,pixels)
+        } finally { image.recycle() }
+    }
 }
 
 @Composable
@@ -274,7 +290,7 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     val details = listOfNotNull(label.takeIf { it.isNotEmpty() },if (simulated) "Simulated depth" else null)
                     if (details.isNotEmpty()) Text(details.joinToString(" · "),color = labColors.primary)
                     val frames = replay.source.frames
-                    Text("${frames.size} frames · ${replay.points.size} points")
+                    Text(if (frames.size == 1) "1 photo" else "${frames.size} photos")
                     if (replay.source.isRoom) {
                         val plan by produceState<RoomMap?>(null,folder) {
                             value = withContext(Dispatchers.IO) {
@@ -295,12 +311,17 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                     val single = !simulated && frames.all { it.objectCount <= 1 } &&
                         (frames.all { it.objectCrop } || mode in listOf("Object","Partial object","Full object"))
                     var pick by remember(folder) { mutableStateOf<PhotoPick?>(null) }
-                    if (frames.any { it.fullColor }) Text("Dataset ZIP includes full photos and background.",style=MaterialTheme.typography.bodySmall)
+                    if (frames.any { it.fullColor }) {
+                        val size = frames.first().photoSize
+                        val label = if (size.size == 2) "Photos ${size[0]} × ${size[1]} · " else ""
+                        val exports = if (mode == "Room") "Mesh and dataset ZIPs include" else "Dataset ZIP includes"
+                        Text("$label$exports full photos and background.",style=MaterialTheme.typography.bodySmall)
+                    }
                     val live = trainer.preview
                     if (live != null) {
                         PreviewOrbit(androidx.compose.ui.platform.LocalContext.current as ComponentActivity,
                             live,Modifier.fillMaxWidth().height(220.dp))
-                        Text("Best so far · ${live.count} splats · Drag to orbit",style=MaterialTheme.typography.bodySmall)
+                        Text("Preview · Drag to turn the model",style=MaterialTheme.typography.bodySmall)
                     } else if (single) {
                         val frame = frames[index]
                         Box(Modifier.fillMaxWidth().aspectRatio(image.width.toFloat()/image.height)
@@ -319,7 +340,7 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                                 }
                             }
                         }
-                        if (pick == null) Text("Auto · Tap a colorful part of the subject to change the target",
+                        if (pick == null) Text("Optional · Tap the object you want to keep.",
                             style=MaterialTheme.typography.bodySmall)
                         else TextButton({ pick = null },enabled = !trainer.running) {
                             Text("Target on frame ${pick?.frameId} · Reset to auto")
@@ -329,21 +350,25 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                         valueRange = 0f..frames.lastIndex.toFloat(),steps = frames.size-2)
                     if (frames.size >= 4) ReconstructionControls(folder,trainer,replay.points.isNotEmpty(),open,export,
                         single,pick,replay.source.isRoom)
-                    else Text("Reconstruction needs at least four tracked views.")
-                    if (replay.points.isNotEmpty()) {
-                        Button(onClick = { viewer = true },modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) { Text("View point cloud") }
+                    else Text("This scan has fewer than four photos. Start a new scan to make a 3D model.")
+                    var tools by remember(folder) { mutableStateOf(false) }
+                    TextButton({ tools = !tools }) { Text(if (tools) "Hide scan tools" else "Scan tools and exports") }
+                    if (tools) {
+                        if (replay.points.isNotEmpty()) {
+                            Button(onClick = { viewer = true },modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) { Text("View point cloud") }
+                        }
+                        if (replay.source.isRoom) {
+                            val dense = frames.any { f -> f.depth?.let { it.source != "arcore-features" } == true }
+                            if (dense) {
+                                OutlinedButton(onClick = mesh,modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) {
+                                    Text("Export textured mesh ZIP")
+                                }
+                                Text("Includes camera images. Unzip and open room.obj with its materials. Depth gaps may leave holes.",style=MaterialTheme.typography.bodySmall)
+                            } else Text("Mesh export needs surface depth. Try photo reconstruction.",style=MaterialTheme.typography.bodySmall)
+                        }
+                        OutlinedButton(onClick = zip,modifier = Modifier.fillMaxWidth()) { Text("Export dataset ZIP") }
+                        Text("Includes full photos, camera positions and available depth.",style = MaterialTheme.typography.bodySmall,color = labColors.onSurfaceVariant)
                     }
-                    if (replay.source.isRoom) {
-                        val dense = frames.any { f -> f.depth?.let { it.source != "arcore-features" } == true }
-                        if (dense) {
-                            OutlinedButton(onClick = mesh,modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) {
-                                Text("Export textured mesh ZIP")
-                            }
-                            Text("Includes camera images. Unzip and open room.obj with its materials. Depth gaps may leave holes.",style=MaterialTheme.typography.bodySmall)
-                        } else Text("Mesh export needs surface depth. Try photo reconstruction.",style=MaterialTheme.typography.bodySmall)
-                    }
-                    OutlinedButton(onClick = zip,modifier = Modifier.fillMaxWidth()) { Text("Export dataset ZIP") }
-                    Text("Includes images, calibration, poses and available depth.",style = MaterialTheme.typography.bodySmall,color = labColors.onSurfaceVariant)
                 }
             }
         }

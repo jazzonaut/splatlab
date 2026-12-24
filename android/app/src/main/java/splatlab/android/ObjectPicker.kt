@@ -30,7 +30,7 @@ internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
     fun lost() {
         if (pending.isNotEmpty()) {
             pending.clear()
-            warning = "Wait for tracking, then tap again"
+            warning = "Move slowly, then tap again"
         }
         publish(state(emptyList()))
     }
@@ -52,7 +52,7 @@ internal class ObjectPicker(private val publish: (BoxView) -> Unit) {
                 adding && boxes.size == 4 -> warning = "Four boxes max. Undo or keep these."
                 else -> {
                     val box = raw?.let { place(frame,origin,pose,it,session,x,y) }
-                    if (box == null) warning = "No reliable depth here. Move sideways and tap again."
+                    if (box == null) warning = "Step sideways and tap the object again."
                     else {
                         if (adding || boxes.isEmpty()) boxes.add(box)
                         else boxes[boxes.lastIndex] = box.resized(boxes.last().widthCm).let {

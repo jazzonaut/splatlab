@@ -18,8 +18,12 @@ internal fun prepareTraining(scan: ScanDirectory, input: File, output: File, ste
     val seen = mutableSetOf<String>()
     val cameraDir = input.resolve("images")
     check(cameraDir.mkdirs() && output.mkdirs())
-    for ((index,f) in frames.withIndex()) {
-        val sample = scan.read(index)
+    val cameras = mutableListOf<Frame>()
+    for (index in frames.indices) {
+        val registered = scan.read(index)
+        val sample = if (simulated || registered.frame.objectCrop) registered else scan.detail(index,registered)
+        val f = sample.frame
+        cameras.add(f)
         val width = f.imageSize.first()
         if (simulated) {
             require(f.depth != null) { "A simulated frame is missing depth." }
@@ -42,7 +46,7 @@ internal fun prepareTraining(scan: ScanDirectory, input: File, output: File, ste
         val json = buildJsonObject {
             put("ply_file_path","seeds.ply")
             putJsonArray("frames") {
-                frames.forEachIndexed { index,f ->
+                cameras.forEachIndexed { index,f ->
                     if ((index%5 == 2) != validation) return@forEachIndexed
                     addJsonObject {
                         put("file_path","images/${f.frameId}.png")

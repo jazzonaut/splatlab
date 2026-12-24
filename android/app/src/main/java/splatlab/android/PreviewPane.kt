@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -44,16 +45,15 @@ internal fun CapturePreview(camera: CameraRenderer, photoMode: Boolean, modifier
                     photo to (photo?.color ?: builder.update(samples) { ensureActive() })
                 }
                 draft = fit
-                camera.photoDraftFrames = fit?.frames ?: 0
                 publish(fit)
                 scene = next
                 message = when {
                     fit != null -> "Photo draft"
-                    single && count < 5 -> "Need 5+ photos"
-                    single -> "No photo fit yet"
-                    next != null -> "Rough draft"
-                    count < 4 -> "Need 4 views"
-                    else -> "Move sideways"
+                    single && count < 5 -> "Preview after 5 photos"
+                    single -> "Still matching photos"
+                    next != null -> "Early preview"
+                    count < 4 -> "Preview after 4 photos"
+                    else -> "Waiting for more views"
                 }
             }
         } catch (e: CancellationException) {
@@ -65,7 +65,6 @@ internal fun CapturePreview(camera: CameraRenderer, photoMode: Boolean, modifier
             scene = null
             message = "Preview unavailable"
         } finally {
-            camera.photoDraftFrames = 0
             camera.previewSink = null
             queue.close()
         }
@@ -91,6 +90,8 @@ internal fun DraftCard(scene: SplatModel?, draft: PhotoDraft?, message: String, 
                         }
                     }
                 }
+                if (map) Text("Gray areas need more photos",style=MaterialTheme.typography.labelSmall,
+                    modifier=Modifier.padding(4.dp))
             } else Text(message,
                 style=MaterialTheme.typography.labelSmall,modifier=Modifier.padding(4.dp))
         }
@@ -122,7 +123,7 @@ internal fun PreviewOrbit(activity: ComponentActivity, scene: SplatModel, modifi
         activity.lifecycle.addObserver(observer)
         onDispose { activity.lifecycle.removeObserver(observer) }
     }
-    Box(modifier.semantics { contentDescription = "3D preview, drag to orbit and pinch to zoom" }) {
+    Box(modifier.clipToBounds().semantics { contentDescription = "3D preview, drag to orbit and pinch to zoom" }) {
         AndroidView(factory = { view },modifier = Modifier.matchParentSize(),update = {
             renderer.model = scene
             it.requestRender()

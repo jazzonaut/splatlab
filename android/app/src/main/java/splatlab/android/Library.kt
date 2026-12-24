@@ -132,7 +132,7 @@ internal fun Library(scans: List<File>, preparing: Boolean, update: Boolean, set
                     Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
                         Text(scanTitle(scan.name),fontWeight=FontWeight.Medium,style=MaterialTheme.typography.bodyMedium)
                         val type = if (scan.name.startsWith("sim-")) "Simulated" else "Camera"
-                        Text(type + (preview?.let { " · ${it.second} frames" } ?: ""),color=muted,style=MaterialTheme.typography.bodySmall)
+                        Text(type + (preview?.let { " · ${it.second} photos" } ?: ""),color=muted,style=MaterialTheme.typography.bodySmall)
                     }
                     var confirm by remember { mutableStateOf(false) }
                     val title = scanTitle(scan.name)

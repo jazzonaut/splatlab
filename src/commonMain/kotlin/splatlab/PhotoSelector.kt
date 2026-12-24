@@ -1,0 +1,246 @@
+package splatlab
+
+import kotlin.math.*
+
+internal data class PhotoDecision(val hint: String? = null, val overlap: Int? = null,
+                                  val matches: Int = 0, val probes: Int = 0,
+                                  val waitForMotion: Boolean = false)
+
+/** Resolution-bounded camera checks. The reference advances only after append. */
+internal class PhotoSelector(mode: ScanMode) {
+    private var last: SelectionView? = null
+    private var pending: SelectionView? = null
+    private val sharpness = mutableListOf<Double>()
+    private val objectMode = mode == ScanMode.FULL || mode == ScanMode.PARTIAL
+
+    fun evaluate(sample: Sample, early: Boolean = false): PhotoDecision {
+        pending = null
+        val b = SelectionView(sample)
+        if (b.dark > .87) return PhotoDecision("Add light so the camera can see details.")
+        if (b.bright > .87) return PhotoDecision("Move away from glare or bright light.")
+        val a = last
+        if (a != null && b.sharp < sharpness.sorted()[sharpness.size/2]*.18)
+            return PhotoDecision("Hold steady and let the camera focus.")
+        if (b.probes.size < 4)
+            return PhotoDecision("Include more detail, like edges or patterns.")
+        if (a == null) {
+            pending = b
+            return PhotoDecision()
+        }
+        val link = PhotoLink(a,b)
+        val n = a.probes.size
+        val hits = link.matches
+        val overlap = link.overlap
+        fun result(reason: String?, wait: Boolean = false) = PhotoDecision(reason,overlap,hits,n,wait)
+        if (overlap < 65 || hits < max(4,ceil(n*.28).toInt()) || link.regions < 2)
+            return result("Move back toward the last photo. Keep more of it in view.")
+        // Accept an intermediate view before a normal movement threshold
+        // would lose overlap, but don't spend slots on tiny changes.
+        if (early && overlap > 81) return result(null,true)
+        if (link.motion < .006 || link.motion < .035 && (!objectMode || link.baseline < .03))
+            return result("Take a small step sideways.")
+        pending = b
+        return result(null)
+    }
+
+    fun commit() {
+        val accepted = checkNotNull(pending)
+        last = accepted
+        sharpness.add(accepted.sharp)
+        pending = null
+    }
+}
+
+private const val R = 3
+
+private class SelectionView(sample: Sample) {
+    val pose = sample.frame.scanFromCameraGL
+    private val size = sample.frame.imageSize
+    private val scale = max(1,(max(size[0],size[1])+159)/160)
+    val w = size[0]/scale
+    val h = size[1]/scale
+    val k = sample.frame.intrinsicsPx.run { Lens(fx/scale,fy/scale,cx/scale,cy/scale) }
+    val gray = IntArray(w*h)
+    val depth = IntArray(w*h)
+    val crop = sample.frame.objectCrop && sample.frame.depth?.source != "arcore-features"
+    val probes = ArrayList<Int>(80)
+    val regions = IntArray(80)
+    val dark: Double
+    val bright: Double
+    val sharp: Double
+
+    init {
+        var blacks = 0
+        var whites = 0
+        var count = 0
+        var energy = 0.0
+        var left = w
+        var top = h
+        var right = 0
+        var bottom = 0
+        for (i in gray.indices) {
+            val p = (i/w*size[0]+i%w)*scale
+            var sum = 0
+            for (dy in 0 until scale) for (dx in 0 until scale) {
+                val c = sample.colors[p+dy*size[0]+dx]
+                sum += (c shr 16 and 255)+2*(c shr 8 and 255)+(c and 255)
+            }
+            gray[i] = sum/(4*scale*scale)
+            if (p < sample.mm.size && sample.mm[p] in 150..8000 && (sample.confidence[p].toInt() and 255) >= 64)
+                depth[i] = sample.mm[p]
+            if (crop && depth[i] == 0) continue
+            left = min(left,i%w)
+            top = min(top,i/w)
+            right = max(right,i%w+1)
+            bottom = max(bottom,i/w+1)
+            count++
+            if (gray[i] < 14) blacks++
+            if (gray[i] > 247) whites++
+        }
+        dark = blacks.toDouble()/max(1,count)
+        bright = whites.toDouble()/max(1,count)
+        // One textured location per tile. Strong corners get priority over edges.
+        // Tile the selection itself so a small crop can still earn distributed matches.
+        fun rowEdge(y: Int) = top+(bottom-top)*y/8
+        fun colEdge(x: Int) = left+(right-left)*x/10
+        for (row in 0 until 8) for (col in 0 until 10) {
+            var best = 0
+            var score = 0
+            for (y in max(R,rowEdge(row)) until min(h-R,rowEdge(row+1)))
+                for (x in max(R,colEdge(col)) until min(w-R,colEdge(col+1))) {
+                    val i = y*w+x
+                    if (crop && depth[i] == 0) continue
+                    val lap = 4*gray[i]-gray[i-1]-gray[i+1]-gray[i-w]-gray[i+w]
+                    energy += min(4096,lap*lap)
+                    val dx = abs(gray[i-1]-gray[i+1])
+                    val dy = abs(gray[i-w]-gray[i+w])
+                    val strength = dx+dy+min(dx,dy)
+                    if (strength > score) { score = strength; best = i }
+                }
+            if (score >= 24) {
+                regions[probes.size] = 1 shl (row/2*5+col/2)
+                probes.add(best)
+            }
+        }
+        sharp = energy/max(1,count)
+    }
+}
+
+private class PhotoLink(val a: SelectionView, val b: SelectionView) {
+    private val offset = b.pose.rotate(a.pose.center-b.pose.center,true)
+    val baseline = sqrt(offset.x*offset.x+offset.y*offset.y+offset.z*offset.z)
+    private val patch = IntArray(49)
+    private var norm = 0.0
+    private var regionMask = 0
+    val regions get() = regionMask.countOneBits()
+    val matches: Int
+    val motion: Double
+    val overlap: Int
+
+    init {
+        val shifts = mutableListOf<Double>()
+        val ranges = mutableListOf<Double>()
+        for ((index,i) in a.probes.withIndex()) {
+            val x = i%a.w
+            val y = i/a.w
+            var sum = 0
+            var j = 0
+            for (dy in -R..R) for (dx in -R..R) {
+                val value = a.gray[i+dy*a.w+dx]
+                patch[j++] = value
+                sum += value
+            }
+            var variance = 0.0
+            for (t in patch.indices) {
+                val v = patch[t]*49-sum
+                patch[t] = v
+                variance += v*v
+            }
+            norm = sqrt(variance/49)
+            if (norm < 196) continue
+            val ray = b.pose.rotate(a.k.unproject(x,y,1.0,a.pose)-a.pose.center,true)
+            var best = .76
+            var range = 0.0
+            var shift = 0.0
+            // Sweep inverse depth along the epipolar line when depth is absent.
+            val measured = a.depth[i]
+            val steps = if (measured > 0) 4 else (baseline*b.k.fx*6).toInt().coerceIn(4,64)
+            var lastU = -100
+            var lastV = -100
+            for (s in 0..steps) {
+                val inv = if (measured > 0) (800.0+100*s)/measured else .1+6.5*s/steps
+                val z = -ray.z-offset.z*inv
+                if (z < .15) continue
+                val u = (b.k.cx+b.k.fx*(ray.x+offset.x*inv)/z).roundToInt()
+                val v = (b.k.cy-b.k.fy*(ray.y+offset.y*inv)/z).roundToInt()
+                if (u == lastU && v == lastV) continue
+                lastU = u
+                lastV = v
+                for (yy in v-1..v+1) for (xx in u-1..u+1) {
+                    if (xx !in R until b.w-R || yy !in R until b.h-R) continue
+                    val p = yy*b.w+xx
+                    if (b.crop && b.depth[p] == 0) continue
+                    val score = correlation(p)
+                    if (score > best) {
+                        best = score
+                        range = 1/inv
+                        shift = hypot(xx.toDouble()/b.w-x.toDouble()/a.w,yy.toDouble()/b.h-y.toDouble()/a.h)
+                    }
+                }
+            }
+            if (range == 0.0) continue
+            regionMask = regionMask or a.regions[index]
+            ranges.add(range)
+            shifts.add(shift)
+        }
+        matches = shifts.size
+        motion = shifts.sorted().getOrNull(matches/2) ?: 0.0
+        val fallback = ranges.sorted().getOrNull(matches/2) ?: 1.0
+        overlap = (100*min(visible(a,b,fallback),visible(b,a,fallback))).roundToInt()
+    }
+
+    // Zero-mean normalized correlation tolerates a change in gain or brightness.
+    private fun correlation(p: Int): Double {
+        var sum = 0
+        var squares = 0
+        var dot = 0
+        var j = 0
+        for (dy in -R..R) for (dx in -R..R) {
+            val v = b.gray[p+dy*b.w+dx]
+            sum += v
+            squares += v*v
+            dot += patch[j++]*v
+        }
+        val variance = 49*squares-sum*sum
+        return if (variance < 49*49*9) 0.0 else dot/(norm*sqrt(variance.toDouble()))
+    }
+
+    private fun visible(from: SelectionView, to: SelectionView, fallback: Double): Double {
+        // Precompute the relative transform once per direction on the GL thread.
+        fun rotate(p: Vec) = to.pose.rotate(from.pose.rotate(p),true)
+        val right = rotate(Vec(1.0,0.0,0.0))
+        val up = rotate(Vec(0.0,1.0,0.0))
+        val forward = rotate(Vec(0.0,0.0,-1.0))
+        val origin = to.pose.rotate(from.pose.center-to.pose.center,true)
+        var total = 0
+        var inside = 0
+        for (y in 1 until from.h step 3) for (x in 1 until from.w step 3) {
+            val mm = from.depth[y*from.w+x]
+            if (from.crop && mm == 0) continue
+            total++
+            val distance = if (mm > 0) mm*.001 else fallback
+            val dx = (x-from.k.cx)*distance/from.k.fx
+            val dy = (from.k.cy-y)*distance/from.k.fy
+            val z = -(origin.z+right.z*dx+up.z*dy+forward.z*distance)
+            if (z <= 0.0) continue
+            val xx = (to.k.cx+to.k.fx*(origin.x+right.x*dx+up.x*dy+forward.x*distance)/z).roundToInt()
+            val yy = (to.k.cy-to.k.fy*(origin.y+right.y*dx+up.y*dy+forward.y*distance)/z).roundToInt()
+            if (xx !in 0 until to.w || yy !in 0 until to.h) continue
+            val other = to.depth[yy*to.w+xx]
+            if (to.crop && other == 0) continue
+            if (mm > 0 && other > 0 && z*1000 > other*1.12+40) continue
+            inside++
+        }
+        return inside.toDouble()/max(1,total)
+    }
+}

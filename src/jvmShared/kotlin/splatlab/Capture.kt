@@ -39,10 +39,10 @@ class Recording(val mode: String, val simulated: Boolean = false) : FrameSource 
         return delta.x*delta.x+delta.y*delta.y+delta.z*delta.z <= limit*limit
     }
 
-    fun accepts(time: Long, pose: Pose): Boolean {
+    fun accepts(time: Long, pose: Pose, allowEarly: Boolean = false): Boolean {
         if (full || !roomPoseAllowed(time,pose)) return false
         val last = frames.lastOrNull() ?: return true
-        if (time - last.timestampNs.toLong() < 400_000_000L) return false
+        if (time - last.timestampNs.toLong() < (if (allowEarly) 200_000_000L else 400_000_000L)) return false
         val delta = last.scanFromCameraGL.center - pose.center
         val dot = pose.qxyzw.indices.sumOf { pose.qxyzw[it] * last.scanFromCameraGL.qxyzw[it] }
         return delta.x*delta.x + delta.y*delta.y + delta.z*delta.z >= .0009 || abs(dot) < .999
@@ -89,10 +89,15 @@ internal fun writeCaptureContents(stage: File, id: String, source: FrameSource, 
         val calibration = Calibration(f.imageSize, f.intrinsicsPx,"rectified-registered")
         require(cameras.getOrPut(f.cameraId) { calibration } == calibration)
         encode(stage.resolve(f.rgb),sample)
+        require(f.photoSize.isEmpty() || sample.originalJpeg != null) { "Missing camera photo for frame ${f.frameId}" }
         sample.originalJpeg?.let { jpeg ->
             val photos = stage.resolve("capture/originals")
             check(photos.isDirectory || photos.mkdir())
-            photos.resolve(f.frameId.toString().padStart(6,'0')+".jpg").writeBytes(jpeg())
+            val file = photos.resolve(f.frameId.toString().padStart(6,'0')+".jpg")
+            file.writeBytes(jpeg())
+            if (f.photoSize.isNotEmpty()) check(jpegSize(file)?.toList() == f.photoSize) {
+                "Incorrect camera photo dimensions for frame ${f.frameId}"
+            }
         }
         f.depth?.let {
             val buf = ByteBuffer.allocate(sample.mm.size*2).order(ByteOrder.LITTLE_ENDIAN)

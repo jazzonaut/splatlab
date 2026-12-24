@@ -56,17 +56,25 @@ private class Partner(val photo: Photo, origin: Vec) {
 // translated cameras and reject weak texture, tiny parallax and ambiguous peaks.
 internal fun estimatePhotoDepth(source: FrameSource, indices: List<Int>, checkActive: () -> Unit,
                                 consume: (Sample) -> Unit) {
-    val photos = indices.map { Photo(source.read(it)) }
+    // Load only the reference and its two partners. Keeping all detailed
+    // photos resident can exhaust the heap on a long RGB-only recording.
+    fun photo(i: Int): Photo {
+        val sample = source.read(i)
+        return Photo(if (source is ScanDirectory) source.detail(i,sample) else sample)
+    }
+    fun origin(i: Int) = source.frames[i].scanFromCameraGL.center
     val patch = IntArray(25)
     val scores = DoubleArray(193)
-    for (ref in photos.filterIndexed { i,_ -> i % ((photos.size+7)/8) == 0 }) {
-        val center = ref.pose.center
-        val partners = photos.filter { it !== ref && (it.pose.center-center).length() in 0.025..0.85 }
-            .sortedBy { abs((it.pose.center-center).length()-.09) }
+    for (id in indices.filterIndexed { i,_ -> i % ((indices.size+7)/8) == 0 }) {
+        checkActive()
+        val center = origin(id)
+        val partners = indices.filter { (origin(it)-center).length() in 0.025..0.85 }
+            .sortedBy { abs((origin(it)-center).length()-.09) }
         val a = partners.firstOrNull() ?: continue
-        val b = partners.firstOrNull { (it.pose.center-a.pose.center).length() >= .025 } ?: continue
-        val first = Partner(a,center)
-        val second = Partner(b,center)
+        val b = partners.firstOrNull { (origin(it)-origin(a)).length() >= .025 } ?: continue
+        val ref = photo(id)
+        val first = Partner(photo(a),center)
+        val second = Partner(photo(b),center)
         val mm = IntArray(ref.gray.size)
         val confidence = ByteArray(mm.size)
         val stride = 2

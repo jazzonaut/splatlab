@@ -1,0 +1,164 @@
+package splatlab
+
+import java.io.File
+import kotlin.math.*
+import javax.imageio.ImageIO
+import kotlin.test.*
+
+class PhotoSelectorTest {
+    private fun sample(dx: Int, depth: Boolean, seed: Int = 0, gain: Double = 1.0,
+                       bias: Int = 0, blur: Boolean = false): Sample {
+        val w = 160
+        val h = 100
+        val pose = Pose(listOf(0.0,0.0,0.0,1.0),listOf(dx*.01,0.0,0.0))
+        val size = listOf(w,h)
+        val frame = Frame(1,0,"1","cam","TRACKING","",size,Lens(100.0,100.0,80.0,50.0),
+            pose,if (depth) Depth("1","","",size,"") else null)
+        fun texture(x: Int,y: Int): Int {
+            val n = (x*17131+y*83177+seed)*1640531527
+            return 25+(((n xor (n ushr 11))*1566083941 ushr 16) % 170)
+        }
+        val colors = IntArray(w*h) {
+            val x = it%w+dx
+            val y = it/w
+            val l = if (blur) (-3..3).sumOf { j -> (-3..3).sumOf { k -> texture(x+k,y+j) } }/49
+                else texture(x,y)
+            val v = (gain*l+bias).toInt().coerceIn(0,255)
+            (255 shl 24) or (v*0x10101)
+        }
+        val count = if (depth) w*h else 0
+        return Sample(frame,colors,IntArray(count) { 1000 },ByteArray(count) { -1 })
+    }
+
+    @Test fun allModesKeepTheLastGoodViewAcrossRejectionAndRelighting() {
+        for (mode in ScanMode.entries) for (depth in listOf(true,false)) {
+            val gate = PhotoSelector(mode)
+            assertNotNull(gate.evaluate(sample(0,depth,gain=0.0)).hint)
+            assertNotNull(gate.evaluate(sample(0,depth,bias=255)).hint)
+            assertNull(gate.evaluate(sample(0,depth)).hint)
+            gate.commit()
+            assertNotNull(gate.evaluate(sample(0,depth)).hint)
+            assertNotNull(gate.evaluate(sample(12,depth,blur=true)).hint)
+            assertNotNull(gate.evaluate(sample(20,depth,seed=19)).hint)
+            assertNotNull(gate.evaluate(sample(80,depth)).hint)
+            assertTrue(gate.evaluate(sample(8,depth),early=true).waitForMotion)
+            val middle = gate.evaluate(sample(36,depth,gain=.7,bias=30),early=true)
+            assertNull(middle.hint,"$mode $depth $middle")
+            assertFalse(middle.waitForMotion)
+            assertTrue(middle.overlap!! in 72..82)
+            gate.commit()
+            assertNull(gate.evaluate(sample(72,depth)).hint)
+        }
+    }
+
+    @Test fun roomAndObjectCanSaveIntermediateViews() {
+        val a = sample(0,true).frame.scanFromCameraGL
+        val b = sample(5,true).frame.scanFromCameraGL
+        for (mode in listOf(ScanMode.ROOM,ScanMode.PARTIAL,ScanMode.FULL)) {
+            val guide = ScanGuide(mode)
+            guide.captured(ViewDirection(0.0,0.0))
+            val v = ViewDirection(if (mode == ScanMode.FULL) 6.0 else 0.0,0.0)
+            assertFalse(guide.wants(a,b,v))
+            assertTrue(guide.canBridge(a,b,v))
+        }
+    }
+
+    @Test fun aSmallSelectionMustMatchEvenWithAStableBackground() {
+        fun selected(dx: Int, replace: Boolean = false): Sample {
+            val s = sample(dx,true)
+            val unrelated = sample(dx,true,seed=59)
+            for (p in s.mm.indices) {
+                if (p%160+dx !in 66..95 || p/160 !in 38..61) s.mm[p] = 0
+                else if (replace) s.colors[p] = unrelated.colors[p]
+            }
+            return s.copy(frame=s.frame.copy(objectCrop=true))
+        }
+        val gate = PhotoSelector(ScanMode.FULL)
+        assertNull(gate.evaluate(selected(0)).hint)
+        gate.commit()
+        assertNotNull(gate.evaluate(selected(8,true)).hint)
+        assertNull(gate.evaluate(selected(8)).hint)
+    }
+
+    @Test fun verifyEarlyTimingAndReservedHeadingSlots() {
+        val scan = Recording(ScanMode.FULL.title)
+        scan.append(sample(0,true))
+        val moved = sample(10,true).frame.scanFromCameraGL
+        assertFalse(scan.accepts(180_000_000,moved,allowEarly=true))
+        assertTrue(scan.accepts(220_000_000,moved,allowEarly=true))
+        assertFalse(scan.accepts(220_000_000,moved))
+        val guide = ScanGuide(ScanMode.FULL)
+        val start = ViewDirection(0.0,0.0)
+        val intermediate = ViewDirection(6.0,0.0)
+        guide.captured(start)
+        repeat(8) { guide.captured(if (it%2 == 0) intermediate else start) }
+        val pose = scan.frames.first().scanFromCameraGL
+        assertFalse(guide.canBridge(pose,moved,intermediate))
+        assertFalse(guide.wants(pose,moved,ViewDirection(0.0,20.0)))
+        assertTrue(guide.wants(pose,moved,ViewDirection(15.0,0.0)))
+    }
+
+    @Test fun continuousRoomTurnTakesEarlierViewsOnTheShortImageAxis() {
+        val selector = PhotoSelector(ScanMode.ROOM)
+        val guide = ScanGuide(ScanMode.ROOM)
+        val scan = Recording("Room")
+        val lens = Lens(118.0,118.0,80.0,45.0)
+        val accepted = mutableListOf<Int>()
+        for (degrees in 0..36 step 2) {
+            val angle = degrees*PI/180
+            // Yaw around the room with the phone rolled 90 degrees (portrait).
+            val s = sin(angle/2)/sqrt(2.0)
+            val c = cos(angle/2)/sqrt(2.0)
+            val pose = Pose(listOf(s,s,c,c),listOf(0.0,0.0,0.0))
+            val time = degrees*50_000_000L
+            if (!scan.accepts(time,pose,allowEarly=true)) continue
+            val view = ViewDirection(degrees.toDouble(),0.0)
+            val last = scan.frames.lastOrNull()?.scanFromCameraGL
+            val normal = guide.wants(last,pose,view)
+            if (!normal && !guide.canBridge(last!!,pose,view)) continue
+            val raster = SimulatedDepth.Raster(160,90)
+            SimulatedRoom.render(lens,pose,raster)
+            val size = listOf(160,90)
+            val frame = Frame(scan.frames.size+1,0,time.toString(),"cam","TRACKING","",size,lens,pose,
+                Depth(time.toString(),"","",size,""))
+            val candidate = Sample(frame,raster.colors,raster.mm,raster.confidence)
+            val result = selector.evaluate(candidate,!normal)
+            if (result.hint != null || result.waitForMotion) continue
+            if (last != null) assertTrue(result.overlap!! >= 65)
+            scan.append(candidate)
+            guide.captured(view)
+            selector.commit()
+            accepted.add(degrees)
+        }
+        assertTrue(accepted.last() >= 28,"Saved at $accepted")
+        assertTrue(accepted.zipWithNext().all { (a,b) -> b-a < 14 },"Saved at $accepted")
+    }
+
+    @Test fun archivedPairs() {
+        val root = System.getenv("SPLATLAB_OVERLAP_SCANS")?.let(::File) ?: return
+        for (dir in root.listFiles()!!.filter { it.resolve("manifest.json").isFile }) {
+            val scan = ScanDirectory(dir) { file,w,h -> ImageIO.read(file).getRGB(0,0,w,h,null,0,w) }
+            val mode = ScanMode.from(scan.manifest.mode)
+            val samples = scan.frames.indices.map(scan::read)
+            val report = File("build/overlap-${scan.manifest.scanId}.csv")
+            val rows = mutableListOf("previous,current,estimated_overlap_percent,matched_patches,probes,decision")
+            for (i in 1 until samples.size) {
+                val selector = PhotoSelector(mode)
+                val first = selector.evaluate(samples[i-1])
+                if (first.hint != null) {
+                    rows.add("$i,${i+1},,,,Reference rejected")
+                    continue
+                }
+                selector.commit()
+                val result = selector.evaluate(samples[i])
+                val verdict = result.hint ?: "Accept"
+                rows.add("$i,${i+1},${result.overlap ?: ""},${result.matches},${result.probes},\"$verdict\"")
+                if (result.hint == null) {
+                    assertTrue(result.overlap!! >= 65)
+                    assertTrue(result.matches >= 4)
+                }
+            }
+            report.writeText(rows.joinToString("\n"))
+        }
+    }
+}
