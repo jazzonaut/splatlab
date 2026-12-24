@@ -25,11 +25,11 @@ internal fun jpegSize(file: File): Pair<Int,Int>? = DataInputStream(file.inputSt
 // ARCore records the first, last horizontal and last vertical sample centers.
 // Older object scans only have the registered PNG. Verify the centered crop
 // against the PNG before trusting it. Preserve its integer pixel convention.
-internal fun registeredDetail(s: Sample, iw: Int, ih: Int, rgb: IntArray): Sample {
+internal fun registeredDetail(s: Sample, iw: Int, ih: Int, rgb: IntArray, limit: Int = 960): Sample {
     val f = s.frame
     val (w,h) = f.imageSize
     if (w < 2 || h < 2 || rgb.size != iw*ih) return s
-    val scale = minOf(iw.toDouble()/w,ih.toDouble()/h,960.0/w,720.0/h)
+    val scale = minOf(iw.toDouble()/w,ih.toDouble()/h,limit.toDouble()/w,limit*.75/h)
     if (scale < 1.05) return s
     val width = (w*scale).roundToInt()
     val height = (h*scale).roundToInt()

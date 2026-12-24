@@ -21,7 +21,10 @@ class ReconstructionDeviceTest {
 
     @Test fun mobileCpuReconstructsAndReopens() = runTraining(true)
 
-    private fun runTraining(cpu: Boolean) {
+    @Test fun highQualityReconstructsAndReopens() = runTraining(true,5)
+    @Test fun maximumQualityReconstructsAndReopens() = runTraining(true,8)
+
+    private fun runTraining(cpu: Boolean,passes: Int = 3) {
         val root = InstrumentationRegistry.getInstrumentation().targetContext.filesDir
         val id = "test-orbit-${System.nanoTime()}"
         val scan = saveRecording(root.resolve("scans"),id,orbitRecording())
@@ -30,10 +33,11 @@ class ReconstructionDeviceTest {
             ui.activityRule.scenario.recreate()
             ui.onNodeWithText("Scan $id").performScrollTo().performClick()
             ui.waitUntil(10000) { ui.onAllNodesWithText("Build 3D model").fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithText("3 passes").assertDoesNotExist()
+            ui.onNodeWithText("Quick").assertDoesNotExist()
             if (cpu) {
                 ui.onNodeWithText("Model options").performScrollTo().performClick()
-                ui.onNodeWithText("3 passes").performScrollTo().performClick()
+                val title = splatlab.BuildQuality.entries.first { it.passes == passes }.title
+                ui.onNodeWithText(title).performScrollTo().performClick()
             }
             ui.onNodeWithText("Build 3D model").performScrollTo().performClick()
             ui.waitUntil(180000) {
@@ -43,7 +47,8 @@ class ReconstructionDeviceTest {
             val meta = JSONObject(model.resolve("selection.json").readText())
             if (cpu) {
                 assertEquals("cpu",meta.getString("engine"))
-                assertEquals(3,meta.getInt("totalSteps"))
+                assertEquals(passes,meta.getInt("totalSteps"))
+                if (passes > 3) assertTrue(meta.has("detailPass"))
                 assertTrue(meta.getDouble("bestMse") <= meta.getDouble("fixedMse"))
                 assertTrue(meta.getDouble("fixedMse") <= meta.getDouble("initialMse"))
             } else {

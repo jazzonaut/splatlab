@@ -23,7 +23,7 @@ internal class Landmark(val seed: Vec, val views: List<Observation>) {
 }
 
 // Tiny damped normal equations for block coordinate bundle adjustment.
-private class Equations(val n: Int) {
+internal class Equations(val n: Int) {
     val a = Array(n) { DoubleArray(n+1) }
     fun prior(i: Int, sigma: Double, residual: Double) {
         val w = 1/(sigma*sigma)
@@ -49,7 +49,7 @@ private class Equations(val n: Int) {
     }
 }
 
-private fun Pose.shift(delta: DoubleArray): Pose {
+internal fun Pose.shift(delta: DoubleArray): Pose {
     val t = Vec(delta[0],delta[1],delta[2])
     val r = Vec(delta[3],delta[4],delta[5])*.5
     val (x,y,z,w) = qxyzw

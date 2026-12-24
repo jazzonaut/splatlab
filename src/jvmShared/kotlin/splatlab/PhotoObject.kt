@@ -195,6 +195,15 @@ internal class LivePhotoDraft {
     }
 }
 
+internal fun objectMask(sample: Sample, pick: PhotoPick? = null, reference: Sample? = null): BooleanArray? {
+    val preferred = if (pick == null || reference == null) null else {
+        val (w,h) = reference.frame.imageSize
+        val color = reference.colors[(pick.u*w).toInt().coerceIn(0,w-1)+w*(pick.v*h).toInt().coerceIn(0,h-1)]
+        hue(color).takeIf { isChromatic(color,it) }?.unitPhoto()
+    }
+    return outline(sample,pick,preferred)?.mask
+}
+
 private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
                        cache: MutableMap<Int,Outline?>?, progress: (Int) -> Unit): Shell? {
     val preferred = pick?.let {
@@ -289,7 +298,7 @@ private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
         positions.add(p)
         colors.add(color*(1/(255*weight)))
     }
-    if (positions.size !in 128..SplatModel.LIMIT) return null
+    if (positions.size !in 128..65536) return null
     val model = GaussianBaseline(positions,step*.76,PHOTO_SOURCE)
     colors.forEachIndexed { i,c -> model.initialize(i,c.x,c.y,c.z) }
     if (cache == null) return Shell(model,views,validation,null)
@@ -355,7 +364,7 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
             if (hits < views.size) return@refine
             fun key(a: Double) = floor(a/(spacing*.72)).toLong() and 0x1fffffL
             val cell = (key(p.x) shl 42) or (key(p.y) shl 21) or key(p.z)
-            if (points.size < SplatModel.LIMIT && occupied.add(cell)) {
+            if (points.size < 65536 && occupied.add(cell)) {
                 points.add(p)
                 detailColors.add(color)
             }

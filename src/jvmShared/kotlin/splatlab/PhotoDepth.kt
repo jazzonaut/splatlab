@@ -32,7 +32,7 @@ internal class Photo(val sample: Sample) {
 
 private fun Vec.length() = sqrt(x*x+y*y+z*z)
 
-private class Partner(val photo: Photo, origin: Vec) {
+internal class Partner(val photo: Photo, origin: Vec) {
     val shift = photo.pose.rotate(origin-photo.pose.center,inverse=true)
     val lens = photo.frame.intrinsicsPx
     var ray = shift

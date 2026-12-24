@@ -16,7 +16,8 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import splatlab.SplatModel
 import splatlab.prepareTraining
-import splatlab.trainMobile
+import splatlab.buildModel
+import splatlab.BuildQuality
 import splatlab.PhotoPick
 import java.io.File
 
@@ -79,12 +80,14 @@ internal class Reconstruction : ViewModel() {
                             check(output.mkdirs())
                             val source = readScan(scan)
                             val context = currentCoroutineContext()
-                            val result = trainMobile(source,source.simulatedDepth,
-                                output.resolve("best.ply"),steps,preview = { preview = it },cleanup = cleanup,pick = pick) { pass ->
+                            val quality = BuildQuality.entries.first { it.passes == steps }
+                            val result = buildModel(source,output.resolve("best.ply"),quality,preview = { preview = it },cleanup = cleanup,pick = pick) { pass ->
                                 context.ensureActive()
                                 if (cancelled) throw TrainingStopped()
-                                step = pass.coerceAtLeast(0)
+                                if (pass >= 0) step = pass
                                 status = when {
+                                    pass == -6 -> "Checking the model against other views…"
+                                    pass == -4 -> "Aligning views and balancing colors…"
                                     pass == -3 -> "Matching details across photos…"
                                     pass == -2 -> "Finding the object in each photo…"
                                     pass < 0 -> "Matching details across photos…"
@@ -100,8 +103,16 @@ internal class Reconstruction : ViewModel() {
                                 .put("skipped",result.omitted.size).put("adjusted",result.adjusted).put("textured",result.textured)
                                 .put("adaptive",result.adaptive).put("fixedMse",result.fixedMse)
                                 .put("initialMse",result.initialMse).put("bestMse",result.bestMse)
+                            info.put("quality",quality.title)
+                            result.refinement?.let { r ->
+                                info.put("viewLinks",r.edges).put("revisits",r.loops).put("balanced",r.calibrated)
+                                    .put("verifiedDepth",r.stereo).put("detailPixels",r.width)
+                                    .put("splits",r.split).put("pruned",r.pruned).put("detailPass",r.selected)
+                            }
                             result.stereo?.let { s ->
-                                output.resolve("poses.csv").writeText(s.poseCsv())
+                                val refined = result.refinement?.cameras.orEmpty()
+                                output.resolve("poses.csv").writeText(if (refined.isEmpty()) s.poseCsv()
+                                    else s.copy().also { it.cameras = refined }.poseCsv())
                                 info.put("tracks",s.tracks).put("refinedPoses",s.moved).put("stereoPixels",s.pixels)
                                     .put("beforePx",s.beforePx).put("afterPx",s.afterPx).put("originals",s.originals)
                             }
@@ -188,7 +199,7 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
         models.listFiles().orEmpty().filter { it.name.startsWith("model-") }.maxByOrNull { it.name }
     }
     var cleanup by rememberSaveable { mutableStateOf(true) }
-    var steps by rememberSaveable { mutableIntStateOf(if (native && !singleObject) 200 else 3) }
+    var steps by rememberSaveable { mutableIntStateOf(if (native && !singleObject) 200 else BuildQuality.HIGH.passes) }
     HorizontalDivider()
     var advanced by rememberSaveable { mutableStateOf(false) }
     Text("3D model",style = MaterialTheme.typography.titleMedium)
@@ -211,6 +222,12 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
             if (info.optBoolean("cleanup") && !info.optBoolean("segmented"))
                 Text("The background may still be visible. Try selecting the object in a photo.")
             if (advanced) {
+            if (info.has("quality")) Text(info.getString("quality"))
+            if (info.has("detailPass")) {
+                Text(if (info.optInt("detailPass") == 0) "Kept the first model after comparing it with your photos."
+                    else "Refined with ${info.optInt("verifiedDepth")} verified depth samples.",
+                    style=MaterialTheme.typography.bodySmall)
+            }
             val best = info.getInt("step")
             val label = when {
                 info.optString("engine") != "cpu" -> "Best step $best"
@@ -239,10 +256,18 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
             else "Turn these photos into a model you can rotate and zoom.",style=MaterialTheme.typography.bodyMedium)
         TextButton({ advanced = !advanced }) { Text(if (advanced) "Hide model options" else "Model options") }
         if (advanced) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                for (n in if (native) listOf(3,200,2000) else listOf(3,8)) {
-                    FilterChip(steps == n,{ steps = n },{ Text(if (n <= 8) "$n passes" else "$n steps") })
-                }
+            Text("Model quality",style=MaterialTheme.typography.titleSmall)
+            for (quality in BuildQuality.entries) {
+                FilterChip(steps == quality.passes,{ steps = quality.passes },{ Text(quality.title) })
+            }
+            Text(when (steps) {
+                3 -> "A fast first look."
+                5 -> "Checks more angles and refines fine details."
+                8 -> "Uses more memory and time. Keep the app open."
+                else -> "Experimental trainer"
+            },style=MaterialTheme.typography.bodySmall)
+            if (native) Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                for (n in listOf(200,2000)) FilterChip(steps == n,{ steps = n },{ Text("$n steps") })
             }
             if (singleObject && steps <= 8) {
                 FilterChip(cleanup,{ cleanup = !cleanup },{ Text(if (cleanup) "Object cleanup on" else "Object cleanup off") })

@@ -2,7 +2,7 @@ package splatlab
 
 import kotlin.math.*
 
-private fun Photo.patch(i: Int, values: IntArray): Double {
+internal fun Photo.patch(i: Int, values: IntArray): Double {
     var sum = 0
     var j = 0
     for (dy in -2..2) for (dx in -2..2) {

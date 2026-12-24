@@ -6,7 +6,8 @@ import kotlin.math.*
 internal data class MobileView(val frame: Frame, val target: DoubleArray)
 internal data class MobileResult(val count: Int, val pass: Int, val initialMse: Double, val bestMse: Double, val geometry: String,
                                  val adaptive: Boolean, val fixedMse: Double, val omitted: List<Int> = emptyList(),
-                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false, val textured: Boolean = false, val loopCorrected: Boolean = false, val stereo: StereoStats? = null)
+                                 val aligned: Int = 0, val segmented: Boolean = false, val adjusted: Boolean = false, val silhouette: Boolean = false, val textured: Boolean = false, val loopCorrected: Boolean = false, val stereo: StereoStats? = null,
+                                 val refinement: RefineStats? = null)
 
 // Reduce rasterization cost while preserving pixel-center calibration.
 internal fun trainingView(sample: Sample, simulated: Boolean, original: Sample?): MobileView {
@@ -55,7 +56,7 @@ private class Seed {
 
 // Merge the entire grid when full so later camera views still contribute.
 private class MobileGrid(cropped: Boolean = false, room: Boolean = false, private val detailedRoom: Boolean = false) {
-    private val limit = if (detailedRoom) SplatModel.LIMIT else if (room) 16384 else 8192
+    private val limit = if (detailedRoom) 65536 else if (room) 16384 else 8192
     var size = if (detailedRoom) .03 else if (room) .06 else if (cropped) .005 else .025
     var cells = linkedMapOf<Voxel,Seed>()
 
@@ -158,7 +159,8 @@ internal fun mobileHoldout(frames: List<Frame>): Set<Int> {
 
 /** Depth-weighted seeds, optional object cleanup and validation-selected refinement. */
 internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, passes: Int,
-                         preview: ((SplatModel) -> Unit)? = null, cleanup: Boolean = true, pick: PhotoPick? = null, progress: (Int) -> Unit): MobileResult {
+                         preview: ((SplatModel) -> Unit)? = null, cleanup: Boolean = true, pick: PhotoPick? = null,
+                         quality: BuildQuality = BuildQuality.QUICK, progress: (Int) -> Unit): MobileResult {
     val frames = source.frames
     require(passes in 1..8)
     require(frames.size in 4..(if (source.isRoom) ROOM_FRAMES else 32)) { "Capture at least four views." }
@@ -172,8 +174,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     val validation = mutableListOf<MobileView>()
     val seen = mutableSetOf<String>()
     // Fuse all non-validation depth, but bound render work across long walks.
-    val holdout = if (source.isRoom && frames.size > 40)
-        List(8) { (2*it+1)*frames.size/16 }.toSet() else mobileHoldout(frames)
+    val holdout = validationIds(source)
     val available = frames.indices.filterNot { it in holdout }
     val colorViews = if (source.isRoom && available.size > 40)
         List(40) { available[it*available.lastIndex/39] }.toSet() else available.toSet()
@@ -229,6 +230,17 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
         }
         frames.any { it.depth?.source == "arcore-automatic" } -> "arcore-depth"
         else -> "arcore-raw"
+    }
+    if (grid.cells.size < 32 && !cropped && quality != BuildQuality.QUICK && source is ScanDirectory) {
+        // A sparse seed matcher can fail on a wide baseline. Let the independent
+        // sweep try before declaring a photo-only scan unreconstructable.
+        val wide = WideStereo(available.map { frames[it] },quality,{ i,limit ->
+            val id = available[i]
+            val raw = source.read(id)
+            if (limit > raw.frame.imageSize.max()) source.detail(id,raw) else raw
+        }) { progress(-3) }
+        wide.prepare()
+        for (i in available.indices) grid.add(wide.depth(i))
     }
     require(grid.cells.size >= 32) {
         "Too few matching details. Move sideways around a textured subject in good light. Keep views overlapping."

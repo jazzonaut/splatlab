@@ -241,16 +241,16 @@ private fun cameraPixels(file: File,w: Int,h: Int): IntArray {
 
 fun readScan(folder: File): ScanDirectory = object : ScanDirectory(folder,::cameraPixels) {
     // Limit temporary bitmap memory while retaining the complete JPEG on disk.
-    override fun decodeOriginal(sample: Sample,file: File,w: Int,h: Int): Sample {
+    override fun decodeOriginal(sample: Sample,file: File,w: Int,h: Int,limit: Int): Sample {
         val options = BitmapFactory.Options()
         var factor = 1
-        while (maxOf(w,h)/factor >= 1920) factor *= 2
+        while (maxOf(w,h)/factor >= limit*2) factor *= 2
         options.inSampleSize = factor
         val image = BitmapFactory.decodeFile(file.path,options) ?: return sample
         try {
             val pixels = IntArray(image.width*image.height)
             image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
-            return registeredDetail(sample,image.width,image.height,pixels)
+            return registeredDetail(sample,image.width,image.height,pixels,limit)
         } finally { image.recycle() }
     }
 }
