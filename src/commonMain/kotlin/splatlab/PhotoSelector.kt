@@ -4,7 +4,7 @@ import kotlin.math.*
 
 internal data class PhotoDecision(val hint: String? = null, val overlap: Int? = null,
                                   val matches: Int = 0, val probes: Int = 0,
-                                  val waitForMotion: Boolean = false)
+                                  val waitForMotion: Boolean = false, val insufficientOverlap: Boolean = false)
 
 /** Resolution-bounded camera checks. The reference advances only after append. */
 internal class PhotoSelector(mode: ScanMode) {
@@ -33,10 +33,10 @@ internal class PhotoSelector(mode: ScanMode) {
         val overlap = link.overlap
         fun result(reason: String?, wait: Boolean = false) = PhotoDecision(reason,overlap,hits,n,wait)
         if (overlap < 65 || hits < max(4,ceil(n*.28).toInt()) || link.regions < 2)
-            return result("Move back toward the last photo. Keep more of it in view.")
+            return result("Go back to the last view, then move slowly until the count goes up.").copy(insufficientOverlap=true)
         // Accept an intermediate view before a normal movement threshold
         // would lose overlap, but don't spend slots on tiny changes.
-        if (early && overlap > 81) return result(null,true)
+        if (early && overlap > 85) return result(null,true)
         if (link.motion < .006 || link.motion < .035 && (!objectMode || link.baseline < .03))
             return result("Take a small step sideways.")
         pending = b

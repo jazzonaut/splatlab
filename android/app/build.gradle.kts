@@ -17,8 +17,8 @@ android {
         applicationId = "dev.splatlab.replay"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("splatCode").orElse("16").get().toInt()
-        versionName = providers.gradleProperty("splatName").orElse("0.14.0").get()
+        versionCode = providers.gradleProperty("splatCode").orElse("17").get().toInt()
+        versionName = providers.gradleProperty("splatName").orElse("0.15.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets["main"].java.srcDirs("../../src/commonMain/kotlin", "../../src/jvmShared/kotlin")

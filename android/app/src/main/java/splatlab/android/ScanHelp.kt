@@ -1,5 +1,7 @@
 package splatlab.android
 
+import splatlab.zoomCoordinate
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -34,6 +36,8 @@ internal fun GuideButton(mode: splatlab.ScanMode? = null, beforeOpen: () -> Unit
                     Section("Yellow stripes","Show striped areas from another angle. Stripes fade with repeated views. They need depth and only show visible areas. Check the far side and top too. Use Options to hide stripes.")
                 if (mode == splatlab.ScanMode.FULL || mode == splatlab.ScanMode.PARTIAL)
                     Section("Optional selection","Tap the object before starting. Adjust the box with + and −. Use Less depth to leave out objects behind it. Skip this step to let the app find the object.")
+                Section("Movement arrows","Move the phone as shown while keeping your subject in view. Aim means tilt or turn the phone. Amber arrows help you return to the last photo. Check your footing before stepping.")
+                Section("Camera zoom","Pinch the camera view or tap the zoom number to change magnification. Zoom helps you check details. The full photo is still saved and used for 3D.")
                 Section("Watch the photo count","Move slowly. Keep most of the last photo in view. If the app asks you to go back, retrace your last step until the photo count increases. Four photos is the minimum to try a model.")
                 Section("Check for gaps","Pause to inspect the 3D preview. Drag to turn it. If Gaps appears, gray areas need more photos. The preview can miss details.")
                 Section("Save and build","Tap Save scan, then open the scan in your library and choose Build 3D model. Keep the app open while it works.")
@@ -52,13 +56,14 @@ private fun Section(title: String, body: String) {
 }
 
 @Composable
-internal fun BoxScope.SelectionOverlay(view: BoxView, picker: ObjectPicker, editable: Boolean) {
+internal fun BoxScope.SelectionOverlay(view: BoxView, picker: ObjectPicker, editable: Boolean, zoom: Float = 1f) {
     var wire by remember { mutableStateOf(false) }
     Canvas(Modifier.matchParentSize()) {
         clipRect {
             view.outlines.forEachIndexed { index, p ->
                 val color = if (index == view.count-1) Color(0xff43ffd2) else Color.White
-                fun vertex(i: Int) = Offset(p[i*2],p[i*2+1])
+                fun vertex(i: Int) = Offset(zoomCoordinate(p[i*2],center.x,zoom),
+                    zoomCoordinate(p[i*2+1],center.y,zoom))
                 val target = vertex(8)
                 drawCircle(Color.Black.copy(alpha=.6f),8.dp.toPx(),target)
                 drawCircle(color,6.dp.toPx(),target)

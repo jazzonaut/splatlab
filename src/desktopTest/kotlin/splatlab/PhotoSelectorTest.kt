@@ -40,7 +40,7 @@ class PhotoSelectorTest {
             assertNotNull(gate.evaluate(sample(0,depth)).hint)
             assertNotNull(gate.evaluate(sample(12,depth,blur=true)).hint)
             assertNotNull(gate.evaluate(sample(20,depth,seed=19)).hint)
-            assertNotNull(gate.evaluate(sample(80,depth)).hint)
+            assertTrue(gate.evaluate(sample(80,depth)).insufficientOverlap)
             assertTrue(gate.evaluate(sample(8,depth),early=true).waitForMotion)
             val middle = gate.evaluate(sample(36,depth,gain=.7,bias=30),early=true)
             assertNull(middle.hint,"$mode $depth $middle")
@@ -132,6 +132,30 @@ class PhotoSelectorTest {
         }
         assertTrue(accepted.last() >= 28,"Saved at $accepted")
         assertTrue(accepted.zipWithNext().all { (a,b) -> b-a < 14 },"Saved at $accepted")
+    }
+
+    @Test fun zoomedTapRoundTripsInPortraitAndLandscape() {
+        for (extent in listOf(1080,1920,943)) for (zoom in listOf(1f,1.5f,2.38f,3f)) {
+            val center = extent/2f
+            for (tap in listOf(0f,31f,center,extent-1f)) {
+                val source = zoomCoordinate(tap,center,1f/zoom)
+                assertTrue(source in 0f..extent.toFloat())
+                assertEquals(tap,zoomCoordinate(source,center,zoom),.001f)
+            }
+        }
+    }
+
+    @Test fun roomChecksShortTurnsBeforeLosingOverlap() {
+        val scan = Recording("Room")
+        val start = sample(0,true)
+        scan.append(start)
+        val half = 1.75*PI/180
+        val pose = start.frame.scanFromCameraGL.copy(qxyzw=listOf(0.0,sin(half),0.0,cos(half)))
+        val guide = ScanGuide(ScanMode.ROOM)
+        guide.captured(ViewDirection(0.0,0.0))
+        assertTrue(scan.accepts(300_000_000L,pose,allowEarly=true))
+        assertTrue(guide.canBridge(start.frame.scanFromCameraGL,pose,ViewDirection(3.5,0.0)))
+        assertFalse(scan.accepts(300_000_000L,pose))
     }
 
     @Test fun archivedPairs() {

@@ -8,6 +8,12 @@ import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import android.opengl.GLSurfaceView
@@ -21,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.background
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -89,6 +96,11 @@ class CaptureActivity : ComponentActivity() {
     private var autoFocus by mutableStateOf(false)
     private var torch by mutableStateOf(false)
     private var hasTorch by mutableStateOf(false)
+    private var zoom by mutableFloatStateOf(1f)
+    private fun setCameraZoom(value: Float) {
+        zoom = value.coerceIn(1f,3f)
+        renderer?.zoom = zoom
+    }
     private var configuring by mutableStateOf(false)
 
     private fun cameraControl(auto: Boolean = autoFocus, light: Boolean = torch) {
@@ -179,14 +191,28 @@ class CaptureActivity : ComponentActivity() {
                         }
                         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                             preview?.let { surface ->
-                                AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize()
+                                AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize().testTag("cameraFeed")
+                                    .pointerInput(saving,configuring) {
+                                        if (saving || configuring) return@pointerInput
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed=false)
+                                            do {
+                                                val event = awaitPointerEvent()
+                                                if (event.changes.count { it.pressed } >= 2) {
+                                                    setCameraZoom(zoom * event.calculateZoom())
+                                                    event.changes.forEach { it.consume() }
+                                                }
+                                            } while (event.changes.any { it.pressed })
+                                        }
+                                    }
                                     .pointerInput(running,hasFrames,saving,configuring) {
                                         detectTapGestures { point ->
                                             if (!saving && !configuring) {
                                                 if (objectMode && !running && !hasFrames) {
                                                     overlay = 0
                                                     renderer?.overlay = 0
-                                                    picker.tap(point.x,point.y)
+                                                    picker.tap(zoomCoordinate(point.x,size.width/2f,1f/zoom),
+                                                        zoomCoordinate(point.y,size.height/2f,1f/zoom))
                                                 }
                                                 else cameraControl(auto = true)
                                             }
@@ -194,7 +220,20 @@ class CaptureActivity : ComponentActivity() {
                                     })
                                 if (objectMode && selection.count == 0 && !hasFrames && !saving)
                                     FramingGuide(Modifier.matchParentSize())
-                                if (objectMode) SelectionOverlay(selection,picker,!hasFrames && !running && !saving)
+                                if (objectMode) SelectionOverlay(selection,picker,!hasFrames && !running && !saving,zoom)
+                                if (!saving) {
+                                    val label = "${(zoom*10).roundToInt()/10f}×"
+                                    FilledTonalButton({
+                                        setCameraZoom(when {
+                                            zoom < 1.49f -> 1.5f
+                                            zoom < 1.99f -> 2f
+                                            zoom < 2.99f -> 3f
+                                            else -> 1f
+                                        })
+                                    },Modifier.align(Alignment.CenterStart).padding(6.dp)
+                                        .semantics { contentDescription = "Camera preview zoom $label. Tap to change." },
+                                        contentPadding=PaddingValues(horizontal=10.dp)) { Text(label) }
+                                }
                                 Row(Modifier.align(Alignment.TopStart).padding(6.dp),
                                     horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                     if (hasTorch) FilledTonalButton({ cameraControl(light = !torch) },
@@ -219,11 +258,17 @@ class CaptureActivity : ComponentActivity() {
                                         Modifier.align(Alignment.TopEnd).padding(top=64.dp,end=10.dp)
                                             .width(if (running) 140.dp else 190.dp)) { result -> draft = result }
                                 }
-                                if (hasFrames && !saving && showGaps && !coverage && overlay == 0 && status.striped) {
-                                    Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp),
-                                        shape=MaterialTheme.shapes.medium,color=labColors.surface.copy(alpha=.94f)) {
-                                        Text("Show striped areas from another angle",Modifier.padding(10.dp),
-                                            style=MaterialTheme.typography.labelMedium)
+                                Column(Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                                    horizontalAlignment=Alignment.CenterHorizontally,
+                                    verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                    if (running && !saving && !status.interrupted && selection.warning == null)
+                                        status.movement?.let { MovementPrompt(it) }
+                                    if (hasFrames && !saving && showGaps && !coverage && overlay == 0 && status.striped) {
+                                        Surface(shape=MaterialTheme.shapes.medium,
+                                            color=labColors.surface.copy(alpha=.94f)) {
+                                            Text("Show striped areas from another angle",Modifier.padding(8.dp),
+                                                style=MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                 }
                                 if (!showPreview && !saving) progress.room?.let { map ->
@@ -341,7 +386,7 @@ class CaptureActivity : ComponentActivity() {
                             hasFrames = snapshot.frames > 0
                             if (!saving) status = text
                         }
-                    }.also { it.suggestTorch = hasTorch }
+                    }.also { it.suggestTorch = hasTorch; it.zoom = zoom }
                 } catch (e: Exception) {
                     photos?.close()
                     photos = null

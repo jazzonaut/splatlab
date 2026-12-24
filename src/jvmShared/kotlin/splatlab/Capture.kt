@@ -25,6 +25,11 @@ class Recording(val mode: String, val simulated: Boolean = false) : FrameSource 
     val limit = ScanMode.from(mode).frameLimit
     val full get() = frames.size >= limit
     var gaps = 0
+    // Aggregate camera checks only. Never retain rejected images.
+    internal val captureChecks = mutableMapOf<String,Int>()
+    internal fun countCheck(reason: String) {
+        captureChecks[reason] = (captureChecks[reason] ?: 0)+1
+    }
 
     // Do not connect a lost or implausibly fast room pose to the last wall.
     // Wait for tracking to return near the last accepted camera position.
@@ -45,7 +50,8 @@ class Recording(val mode: String, val simulated: Boolean = false) : FrameSource 
         if (time - last.timestampNs.toLong() < (if (allowEarly) 200_000_000L else 400_000_000L)) return false
         val delta = last.scanFromCameraGL.center - pose.center
         val dot = pose.qxyzw.indices.sumOf { pose.qxyzw[it] * last.scanFromCameraGL.qxyzw[it] }
-        return delta.x*delta.x + delta.y*delta.y + delta.z*delta.z >= .0009 || abs(dot) < .999
+        return delta.x*delta.x + delta.y*delta.y + delta.z*delta.z >= .0009 ||
+            abs(dot) < (if (allowEarly && isRoom) .9997 else .999)
     }
 
     fun append(sample: Sample) {
@@ -110,7 +116,8 @@ internal fun writeCaptureContents(stage: File, id: String, source: FrameSource, 
     stage.resolve("capture/frames.jsonl").writeText(source.frames.joinToString("\n") { Json.encodeToString(it) })
     val simulation = (source as? Recording)?.simulated == true
     val manifest = Manifest(1,id,source.frames.size,"m","sRGB",mode,gaps,
-        if (!simulation) null else if (source.isRoom) SimulatedRoom.SOURCE else SimulatedDepth.SOURCE)
+        if (!simulation) null else if (source.isRoom) SimulatedRoom.SOURCE else SimulatedDepth.SOURCE,
+        (source as? Recording)?.captureChecks.orEmpty())
     stage.resolve("manifest.json").writeText(Json.encodeToString(manifest))
 }
 

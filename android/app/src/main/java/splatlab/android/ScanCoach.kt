@@ -30,6 +30,7 @@ internal fun guidance(mode: ScanMode, count: Int, progress: GuideProgress, cue: 
         saving -> "Saving"
         full -> "Photo limit reached"
         cue.interrupted -> if (count == 0) "Getting ready" else "Waiting for camera"
+        running && cue.stalled -> "No new photos"
         running -> "Scanning"
         cue.warning -> "Check the camera"
         count > 0 -> "Paused"
@@ -103,6 +104,45 @@ internal fun ScanCoach(mode: ScanMode, count: Int, progress: GuideProgress, cue:
                         else labColors.outlineVariant,CircleShape))
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun MovementPrompt(move: CameraMovement) {
+    val accent = if (move.returning) Color(0xffffcc83) else Color(0xff66ffcf)
+    val right = move.arrow == MoveArrow.RIGHT
+    val pulse = remember { Animatable(0f) }
+    LaunchedEffect(move) {
+        pulse.snapTo(0f)
+        pulse.animateTo(1f,tween(400))
+    }
+    Surface(shape=CircleShape,color=Color(0xe6111b24)) {
+        Row(Modifier.padding(horizontal=16.dp,vertical=9.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            if (right) Text(move.label,color=Color.White,style=MaterialTheme.typography.titleSmall)
+            Canvas(Modifier.size(28.dp)) {
+                val u = size.width/28
+                val axis = when (move.arrow) {
+                    MoveArrow.LEFT -> Offset(-1f,0f)
+                    MoveArrow.RIGHT -> Offset(1f,0f)
+                    MoveArrow.DOWN -> Offset(0f,1f)
+                    MoveArrow.UP -> Offset(0f,-1f)
+                    else -> Offset.Zero
+                }
+                if (axis == Offset.Zero) {
+                    val t = if (move.arrow == MoveArrow.NEARER) pulse.value else 1f-pulse.value
+                    drawCircle(accent,3*u)
+                    drawCircle(accent,(7+5*t)*u,style=Stroke(2*u))
+                } else {
+                    val cross = Offset(-axis.y,axis.x)
+                    val tip = center+axis*((5+6*pulse.value)*u)
+                    drawLine(accent,center-axis*(11*u),tip,3*u,StrokeCap.Round)
+                    for (sign in listOf(-1,1)) drawLine(accent,tip,
+                        tip-axis*(8*u)+cross*(sign*8*u),3*u,StrokeCap.Round)
+                }
+            }
+            if (!right) Text(move.label,color=Color.White,style=MaterialTheme.typography.titleSmall)
         }
     }
 }

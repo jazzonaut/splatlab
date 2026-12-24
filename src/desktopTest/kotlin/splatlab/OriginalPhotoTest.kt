@@ -33,12 +33,14 @@ class OriginalPhotoTest {
                         if (depth == null) intArrayOf() else template.mm,
                         if (depth == null) byteArrayOf() else template.confidence) { jpeg })
                 }
+                repeat(2) { recording.countCheck("overlapOrMatches") }
                 val dir = writeCapture(root,mode.name,recording,mode.title,0) { file,_ ->
                     ImageIO.write(BufferedImage(96,72,BufferedImage.TYPE_INT_RGB),"png",file)
                 }
                 val zip = root.resolve("${mode.name}.zip")
                 zip.outputStream().use { writeDataset(dir,it) }
                 val scan = ScanFiles(dir)
+                assertEquals(mapOf("overlapOrMatches" to 2),scan.manifest.captureChecks)
                 assertEquals(3,scan.frames.size)
                 ZipFile(zip).use { archive ->
                     for ((i,f) in scan.frames.withIndex()) {

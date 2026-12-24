@@ -16,6 +16,9 @@ enum class ScanMode(val title: String, val description: String) {
     }
 }
 
+internal fun zoomCoordinate(value: Float, center: Float, factor: Float) =
+    center + (value-center)*factor
+
 internal const val SECTORS = 24
 
 // ARCore's world Y axis is vertical. The back camera looks along local -Z.
@@ -100,7 +103,7 @@ internal class ScanGuide(val mode: ScanMode) {
         val delta = pose.center-last.center
         val distance = sqrt(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z)
         return when (mode) {
-            ScanMode.ROOM -> distance >= .05 || angle(views.last(),view) >= 5
+            ScanMode.ROOM -> distance >= .05 || angle(views.last(),view) >= 3
             ScanMode.PARTIAL -> distance >= .03
             ScanMode.FULL -> view.levelEnough && distance >= .03 &&
                 views.size-progress.directions < 8 && angle(views.last(),view) >= 5

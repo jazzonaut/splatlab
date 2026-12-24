@@ -9,7 +9,7 @@ import kotlinx.serialization.json.Json
 @Serializable
 data class Manifest(val schemaVersion: Int, val scanId: String, val frameCount: Int,
                     val units: String, val colorSpace: String, val mode: String = "Replay", val trackingGaps: Int = 0,
-                    val depthSource: String? = null)
+                    val depthSource: String? = null, val captureChecks: Map<String,Int> = emptyMap())
 
 @Serializable
 data class Calibration(val size: List<Int>, val lens: Lens, val domain: String)
