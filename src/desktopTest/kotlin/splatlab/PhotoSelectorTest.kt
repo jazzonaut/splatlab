@@ -6,6 +6,92 @@ import javax.imageio.ImageIO
 import kotlin.test.*
 
 class PhotoSelectorTest {
+    // Independent sensor noise over a translated low-contrast mosaic.
+    private fun dim(dx: Int, amplitude: Int, noise: Int, seed: Int, depth: Boolean = true,
+                    brightness: Int = 42): Sample {
+        val s = sample(dx,depth)
+        val random = kotlin.random.Random(seed)
+        val tiles = kotlin.random.Random(35)
+        val pattern = IntArray(64*25) { if (tiles.nextBoolean()) amplitude else -amplitude }
+        for (i in s.colors.indices) {
+            val tile = (i/160/4)*64+(i%160+dx)/4
+            val v = brightness+pattern[tile]+random.nextInt(-noise,noise+1)
+            s.colors[i] = v*0x10101
+        }
+        return s
+    }
+
+    @Test fun weakEdgesSurviveDimmingButFlatNoiseIsNotDetail() {
+        for (depth in listOf(false,true)) {
+            val gate = PhotoSelector(ScanMode.PARTIAL)
+            assertEquals(PhotoIssue.DETAIL,gate.evaluate(dim(0,0,4,0,depth)).issue)
+            assertEquals(PhotoIssue.DETAIL,gate.evaluate(dim(0,0,14,0,depth)).issue)
+            assertNull(gate.evaluate(dim(0,40,0,1,depth,brightness=102)).hint)
+            gate.commit()
+            val dark = gate.evaluate(dim(8,5,1,2,depth))
+            assertNull(dark.hint,dark.toString())
+            gate.commit()
+            assertNull(gate.evaluate(dim(16,5,1,3,depth)).hint)
+        }
+    }
+
+    @Test fun changingGainPreservesCropFocusAndRealBlurIsStillRejected() {
+        val crop = CaptureQuality()
+        repeat(2) { assertNull(crop.check(dim(it,40,0,1,brightness=102))) }
+        assertNull(crop.check(dim(8,5,0,2)))
+        val gate = PhotoSelector(ScanMode.ROOM)
+        assertNull(gate.evaluate(sample(0,true)).issue)
+        gate.commit()
+        assertEquals(PhotoIssue.BLUR,gate.evaluate(sample(8,true,blur=true)).issue)
+        assertEquals(PhotoIssue.DETAIL,gate.evaluate(sample(8,true,gain=0.0,bias=100)).issue)
+    }
+
+    @Test fun sustainedNoiseCanRecoverWithoutAdvancingPastABadPhoto() {
+        val gate = PhotoSelector(ScanMode.PARTIAL)
+        assertNull(gate.evaluate(dim(0,12,14,1)).hint)
+        gate.commit()
+        val first = gate.evaluate(dim(8,12,14,2))
+        assertEquals(PhotoIssue.MATCHES,first.issue,first.toString())
+        val second = gate.evaluate(dim(9,12,14,3))
+        assertTrue(second.recovered,second.toString())
+        assertNull(second.hint)
+        assertTrue(second.overlap!! >= 65 && second.matches >= max(6,ceil(second.probes*.28).toInt()))
+        gate.commit()
+        repeat(3) {
+            val unrelated = gate.evaluate(sample(20,true,seed=it+51))
+            assertEquals(PhotoIssue.MATCHES,unrelated.issue)
+            assertEquals(it > 0,unrelated.retrace)
+        }
+        assertTrue(gate.evaluate(dim(85,12,10,4)).insufficientOverlap)
+        assertNull(gate.evaluate(dim(18,12,0,5)).hint)
+    }
+
+    @Test fun slowExposureWaitsBrieflyForAPauseAndAlwaysTimesOut() {
+        val timing = ExposureTiming(true)
+        fun defer(ms: Long, x: Int) = timing.defer(ms*1_000_000L,sample(x,true).frame.scanFromCameraGL,true)
+        assertFalse(defer(0,0))
+        timing.update(25_000_000L)
+        assertTrue(defer(50,0))
+        assertTrue(defer(100,2))
+        assertFalse(defer(150,2))
+        timing.update(18_000_000L)
+        assertTrue(defer(200,4))
+        assertTrue(defer(300,8))
+        assertFalse(defer(400,12))
+        timing.update(0)
+        assertFalse(defer(450,17))
+        timing.update(18_000_000L)
+        assertFalse(timing.slow)
+        timing.update(30_000_000L)
+        val pose = sample(0,false).frame.scanFromCameraGL
+        assertFalse(timing.defer(500_000_000L,pose,false))
+        val turn = pose.copy(qxyzw=listOf(0.0,sin(.03),0.0,cos(.03)))
+        assertTrue(timing.defer(550_000_000L,turn,true))
+        assertFalse(timing.defer(600_000_000L,turn,true))
+        timing.reset()
+        assertTrue(timing.defer(650_000_000L,turn,true))
+    }
+
     private fun sample(dx: Int, depth: Boolean, seed: Int = 0, gain: Double = 1.0,
                        bias: Int = 0, blur: Boolean = false): Sample {
         val w = 160

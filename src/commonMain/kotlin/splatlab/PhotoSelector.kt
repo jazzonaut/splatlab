@@ -2,43 +2,71 @@ package splatlab
 
 import kotlin.math.*
 
-internal data class PhotoDecision(val hint: String? = null, val overlap: Int? = null,
+internal enum class PhotoIssue(val key: String, val hint: String) {
+    DARK("tooDark","Add light so the camera can see details."),
+    GLARE("glare","Move away from glare or bright light."),
+    BLUR("blur","Hold steady and let the camera focus."),
+    DETAIL("insufficientDetail","Include more detail, like edges or patterns."),
+    OVERLAP("insufficientOverlap","Go back to the last view, then move slowly until the count goes up."),
+    MATCHES("weakMatches","Too few details match. Pause with the same edges in view."),
+    MOTION("waitingForMovement","Take a small step sideways.")
+}
+
+internal data class PhotoDecision(val issue: PhotoIssue? = null, val overlap: Int? = null,
                                   val matches: Int = 0, val probes: Int = 0,
-                                  val waitForMotion: Boolean = false, val insufficientOverlap: Boolean = false)
+                                  val waitForMotion: Boolean = false, val recovered: Boolean = false,
+                                  val retrace: Boolean = false) {
+    val hint get() = issue?.hint
+    val insufficientOverlap get() = issue == PhotoIssue.OVERLAP
+}
 
 /** Resolution-bounded camera checks. The reference advances only after append. */
 internal class PhotoSelector(mode: ScanMode) {
     private var last: SelectionView? = null
     private var pending: SelectionView? = null
     private val sharpness = mutableListOf<Double>()
+    private var failures = 0
     private val objectMode = mode == ScanMode.FULL || mode == ScanMode.PARTIAL
 
     fun evaluate(sample: Sample, early: Boolean = false): PhotoDecision {
         pending = null
         val b = SelectionView(sample)
-        if (b.dark > .87) return PhotoDecision("Add light so the camera can see details.")
-        if (b.bright > .87) return PhotoDecision("Move away from glare or bright light.")
+        if (b.dark > .87) return PhotoDecision(PhotoIssue.DARK)
+        if (b.bright > .87) return PhotoDecision(PhotoIssue.GLARE)
         val a = last
-        if (a != null && b.sharp < sharpness.sorted()[sharpness.size/2]*.18)
-            return PhotoDecision("Hold steady and let the camera focus.")
         if (b.probes.size < 4)
-            return PhotoDecision("Include more detail, like edges or patterns.")
+            return PhotoDecision(PhotoIssue.DETAIL)
+        if (a != null && b.sharp < sharpness.sorted()[sharpness.size/2]*.18) {
+            failures++
+            return PhotoDecision(PhotoIssue.BLUR)
+        }
         if (a == null) {
             pending = b
             return PhotoDecision()
         }
-        val link = PhotoLink(a,b)
+        var link = PhotoLink(a,b)
         val n = a.probes.size
-        val hits = link.matches
-        val overlap = link.overlap
-        fun result(reason: String?, wait: Boolean = false) = PhotoDecision(reason,overlap,hits,n,wait)
-        if (overlap < 65 || hits < max(4,ceil(n*.28).toInt()) || link.regions < 2)
-            return result("Go back to the last view, then move slowly until the count goes up.").copy(insufficientOverlap=true)
+        val required = max(4,ceil(n*.28).toInt())
+        var recovered = false
+        fun result(issue: PhotoIssue?, wait: Boolean = false) =
+            PhotoDecision(issue,link.overlap,link.matches,n,wait,recovered)
+        if (link.overlap < 65) return result(PhotoIssue.OVERLAP)
+        if (link.matches < required || link.regions < 2) {
+            // Retry against the same saved photo. Smoothing suppresses independent
+            // sensor noise but makes accidental matches easier, so demand more evidence.
+            if (++failures < 2) return result(PhotoIssue.MATCHES)
+            val retry = PhotoLink(a,b,denoise=true)
+            if (retry.overlap < 65 || retry.matches < max(6,required) || retry.regions < 3)
+                return result(PhotoIssue.MATCHES).copy(retrace=true)
+            link = retry
+            recovered = true
+        }
+        failures = 0
         // Accept an intermediate view before a normal movement threshold
         // would lose overlap, but don't spend slots on tiny changes.
-        if (early && overlap > 85) return result(null,true)
+        if (early && link.overlap > 85) return result(null,true)
         if (link.motion < .006 || link.motion < .035 && (!objectMode || link.baseline < .03))
-            return result("Take a small step sideways.")
+            return result(PhotoIssue.MOTION)
         pending = b
         return result(null)
     }
@@ -61,6 +89,15 @@ private class SelectionView(sample: Sample) {
     val h = size[1]/scale
     val k = sample.frame.intrinsicsPx.run { Lens(fx/scale,fy/scale,cx/scale,cy/scale) }
     val gray = IntArray(w*h)
+    val smoothed by lazy {
+        val pixels = gray.copyOf()
+        for (y in 1 until h-1) for (x in 1 until w-1) {
+            val i = y*w+x
+            fun row(p: Int) = gray[p-1]+2*gray[p]+gray[p+1]
+            pixels[i] = (row(i-w)+2*row(i)+row(i+w)+8)/16
+        }
+        pixels
+    }
     val depth = IntArray(w*h)
     val crop = sample.frame.objectCrop && sample.frame.depth?.source != "arcore-features"
     val probes = ArrayList<Int>(80)
@@ -74,6 +111,7 @@ private class SelectionView(sample: Sample) {
         var whites = 0
         var count = 0
         var energy = 0.0
+        var contrast = 0.0
         var left = w
         var top = h
         var right = 0
@@ -106,27 +144,54 @@ private class SelectionView(sample: Sample) {
         for (row in 0 until 8) for (col in 0 until 10) {
             var best = 0
             var score = 0
+            var peak = 0
+            var peakScore = 0
+            var noise = 0
+            var samples = 0
+            var low = 255
+            var high = 0
             for (y in max(R,rowEdge(row)) until min(h-R,rowEdge(row+1)))
                 for (x in max(R,colEdge(col)) until min(w-R,colEdge(col+1))) {
                     val i = y*w+x
                     if (crop && depth[i] == 0) continue
                     val lap = 4*gray[i]-gray[i-1]-gray[i+1]-gray[i-w]-gray[i+w]
-                    energy += min(4096,lap*lap)
-                    val dx = abs(gray[i-1]-gray[i+1])
-                    val dy = abs(gray[i-w]-gray[i+w])
+                    energy += lap*lap
+                    val across = gray[i]-gray[i+R]
+                    val down = gray[i]-gray[i+R*w]
+                    contrast += across*across+down*down
+                    high = max(high,gray[i])
+                    low = min(low,gray[i])
+                    // Mixed differences cancel smooth ramps. Average gradients
+                    // across three rows/columns to favor edges over single hot pixels.
+                    noise += abs(gray[i]-gray[i+1]-gray[i+w]+gray[i+w+1])
+                    samples++
+                    val xDiff = gray[i-1]-gray[i+1]
+                    val yDiff = gray[i-w]-gray[i+w]
+                    val raw = abs(xDiff)+abs(yDiff)+min(abs(xDiff),abs(yDiff))
+                    if (raw > peakScore) { peakScore = raw; peak = i }
+                    val dx = abs(xDiff+gray[i-w-1]-gray[i-w+1]+gray[i+w-1]-gray[i+w+1])/3
+                    val dy = abs(yDiff+gray[i-w-1]-gray[i+w-1]+gray[i-w+1]-gray[i+w+1])/3
                     val strength = dx+dy+min(dx,dy)
                     if (strength > score) { score = strength; best = i }
                 }
-            if (score >= 24) {
+            val threshold = ((high-low)/3).coerceIn(8,24)
+            val noiseFloor = 4*noise/max(1,samples)
+            // Preserve precise corner locations for high-contrast detail.
+            val strong = high-low >= 60 && peakScore >= 24
+            if (strong || score >= max(threshold,noiseFloor)) {
                 regions[probes.size] = 1 shl (row/2*5+col/2)
-                probes.add(best)
+                probes.add(if (strong) peak else best)
             }
         }
-        sharp = energy/max(1,count)
+        // A gain change scales both energies equally. Blur primarily removes
+        // high frequencies, while detail spanning several pixels survives.
+        sharp = energy/max(contrast,16.0*max(1,count))
     }
 }
 
-private class PhotoLink(val a: SelectionView, val b: SelectionView) {
+private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boolean = false) {
+    private val reference = if (denoise) a.smoothed else a.gray
+    private val current = if (denoise) b.smoothed else b.gray
     private val offset = b.pose.rotate(a.pose.center-b.pose.center,true)
     val baseline = sqrt(offset.x*offset.x+offset.y*offset.y+offset.z*offset.z)
     private val patch = IntArray(49)
@@ -146,7 +211,7 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView) {
             var sum = 0
             var j = 0
             for (dy in -R..R) for (dx in -R..R) {
-                val value = a.gray[i+dy*a.w+dx]
+                val value = reference[i+dy*a.w+dx]
                 patch[j++] = value
                 sum += value
             }
@@ -157,9 +222,9 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView) {
                 variance += v*v
             }
             norm = sqrt(variance/49)
-            if (norm < 196) continue
+            if (norm < 49*2) continue
             val ray = b.pose.rotate(a.k.unproject(x,y,1.0,a.pose)-a.pose.center,true)
-            var best = .76
+            var best = if (denoise) .85 else .76
             var range = 0.0
             var shift = 0.0
             // Sweep inverse depth along the epipolar line when depth is absent.
@@ -206,13 +271,13 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView) {
         var dot = 0
         var j = 0
         for (dy in -R..R) for (dx in -R..R) {
-            val v = b.gray[p+dy*b.w+dx]
+            val v = current[p+dy*b.w+dx]
             sum += v
             squares += v*v
             dot += patch[j++]*v
         }
         val variance = 49*squares-sum*sum
-        return if (variance < 49*49*9) 0.0 else dot/(norm*sqrt(variance.toDouble()))
+        return if (variance < 49*49*4) 0.0 else dot/(norm*sqrt(variance.toDouble()))
     }
 
     private fun visible(from: SelectionView, to: SelectionView, fallback: Double): Double {

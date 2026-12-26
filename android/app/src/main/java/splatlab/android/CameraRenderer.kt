@@ -6,6 +6,8 @@ import android.opengl.GLSurfaceView
 import com.google.ar.core.*
 import splatlab.Recording
 import splatlab.CameraMovement
+import splatlab.ExposureTiming
+import splatlab.PhotoIssue
 import splatlab.cameraMovement
 import splatlab.keepObjects
 import splatlab.ScanGuide
@@ -84,7 +86,7 @@ internal class CameraRenderer(
     private var lastCheck = 0L
     private var lastPhoto = 0L
     private var exposureCheck = 0L
-    private var slowExposure = false
+    private val timing = ExposureTiming(objectMode)
     private val selection = splatlab.SelectionMask()
 
     private fun updateExposure(frame: Frame) {
@@ -93,8 +95,7 @@ internal class CameraRenderer(
         val exposure = try {
             frame.imageMetadata.getLong(ImageMetadata.SENSOR_EXPOSURE_TIME)
         } catch (_: Exception) { 0L }
-        // Hysteresis prevents hints flashing on and off as auto exposure settles.
-        slowExposure = exposure >= if (slowExposure) 15_000_000L else 22_000_000L
+        timing.update(exposure)
     }
     private var width = 1
     private var height = 1
@@ -276,7 +277,8 @@ internal class CameraRenderer(
             }
             val frame = session.update()
             if (frame.timestamp == 0L) return
-            val tick = frame.timestamp-lastCheck >= (if (picker.active || objectMode && stats.frames > 0 && showGaps) 50_000_000L else 150_000_000L)
+            val frequent = picker.active || objectMode && stats.frames > 0 && showGaps || running && timing.slow
+            val tick = frame.timestamp-lastCheck >= (if (frequent) 50_000_000L else 150_000_000L)
             if (!tick) {
                 draw(frame,rendered)
                 return
@@ -294,7 +296,14 @@ internal class CameraRenderer(
                 lost = true
                 lastPhoto = frame.timestamp
                 val reason = camera.trackingFailureReason
-                status(trackingHint(reason,suggestTorch))
+                timing.reset()
+                assessment = ""
+                val detail = when {
+                    camera.trackingState == TrackingState.TRACKING -> "Waiting for the scan anchor."
+                    reason == TrackingFailureReason.NONE -> "Waiting for camera tracking."
+                    else -> "Camera tracking paused · ${reason.name.lowercase().replace('_',' ')}"
+                }
+                report(CameraCue(trackingHint(reason,suggestTorch),detail,interrupted=true),stats,guide.progress)
                 return
             }
             lost = false
@@ -308,6 +317,7 @@ internal class CameraRenderer(
             if (!running) rejection = null
             striped = false
             var accepted = false
+            var steadying = false
             var movement: CameraMovement? = null
             if (isRoom || picker.active || objectMode && stats.frames > 0 || recording.simulated || (running && !recording.full)) {
                 val origin = anchor ?: session.createAnchor(if (isRoom) Pose.makeTranslation(camera.pose.translation) else camera.pose).also { anchor = it }
@@ -336,14 +346,17 @@ internal class CameraRenderer(
                 val eligible = normal || (previous != null &&
                     guide.canBridge(previous.scanFromCameraGL,pose,view))
                 val ready = eligible && recording.accepts(frame.timestamp,pose,allowEarly=true)
+                val attempt = running && ready && !picker.blocked && photos?.ready != false &&
+                    frame.timestamp-lastAttempt >= 120_000_000L
+                steadying = timing.defer(frame.timestamp,pose,attempt)
                 if (!ready || frame.timestamp-lastAttempt > 700_000_000L) rejection = null
                 if (running && !recording.full) when {
                     !ready -> recording.countCheck("waitingForMovement")
                     picker.blocked -> recording.countCheck("selectionBlocked")
                     photos?.ready == false -> recording.countCheck("encoderBusy")
+                    steadying -> recording.countCheck("waitingForStability")
                 }
-                if (running && ready && !picker.blocked && photos?.ready != false &&
-                    frame.timestamp-lastAttempt >= 120_000_000L) {
+                if (attempt && !steadying) {
                     lastAttempt = frame.timestamp
                     val early = !normal || previous != null && frame.timestamp-previous.timestampNs.toLong() < 400_000_000L
                     var checked = false
@@ -359,22 +372,18 @@ internal class CameraRenderer(
                         val candidate = capture.keepObjects(picker.boxes) ?: return@captureSample null
                         checked = true
                         val decision = selector.evaluate(candidate,early)
-                        assessment = decision.overlap?.let {
+                        assessment = (decision.overlap?.let {
                             " · Estimated overlap $it% · ${decision.matches}/${decision.probes} patches matched"
-                        } ?: ""
-                        reason = when {
-                            decision.waitForMotion -> "waitingForMovement"
-                            decision.hint == null -> "selectionQuality"
-                            decision.overlap == null -> "imageQuality"
-                            decision.insufficientOverlap -> "overlapOrMatches"
-                            else -> "waitingForMovement"
-                        }
+                        } ?: "") + if (decision.recovered) " · Matched after noise reduction" else ""
+                        reason = decision.issue?.key ?: if (decision.waitForMotion) "waitingForMovement" else "selectionQuality"
                         if (decision.waitForMotion) return@captureSample null
-                        recoverView = decision.insufficientOverlap
-                        needsMotion = decision.hint != null && decision.overlap != null && !recoverView
-                        rejection = decision.hint
+                        recoverView = decision.insufficientOverlap || decision.retrace
+                        needsMotion = decision.issue == PhotoIssue.MOTION
+                        rejection = if (decision.retrace) "Too few details match. Move back toward the last photo and pause."
+                            else decision.hint
                         if (rejection == null && !recording.simulated && candidate.frame.objectCrop)
                             rejection = quality.check(candidate)
+                        rejection?.let { assessment += " · $it" }
                         candidate.takeIf { rejection == null }
                     }
                     recording.countCheck(if (selected == null) reason else "saved")
@@ -419,9 +428,10 @@ internal class CameraRenderer(
                 picker.active && picker.distanceCm in 1..29 -> "Step back so the whole object fits."
                 turning ->
                     "Take a step sideways. Keep the same wall in view."
-                slowExposure && suggestTorch -> "Turn on the light or move to a brighter spot."
-                slowExposure -> "Add light and move more slowly."
+                steadying -> "Pause briefly to keep the photo sharp."
                 movement != null -> null
+                timing.slow && (stalled || stats.frames == 0) && suggestTorch -> "Try the torch and pause between steps."
+                timing.slow && (stalled || stats.frames == 0) -> "Move slowly and pause between steps."
                 stalled && guide.mode == ScanMode.FULL && guide.progress.directions < splatlab.SECTORS && view.levelEnough ->
                     "Try a new angle. Walk toward a gap in the ring."
                 stalled && guide.mode != ScanMode.FULL -> "Step sideways to take another photo."
@@ -439,8 +449,6 @@ internal class CameraRenderer(
                 recording.simulated && isRoom -> "Simulated room"
                 recording.simulated -> "Simulated depth"
                 picker.active && picker.distanceCm in 1..29 -> "About ${picker.distanceCm} cm · Step back for steadier depth"
-                slowExposure && suggestTorch -> "Slow exposure · Try the torch or more light"
-                slowExposure -> "Slow exposure · Move slowly or add light"
                 rendered?.features == true -> "Sparse tracking points · Keep moving sideways"
                 !depth -> "RGB only · Move sideways for photo reconstruction"
                 rendered == null -> "Waiting for depth · Move sideways slowly"
@@ -454,7 +462,8 @@ internal class CameraRenderer(
                 actual == null -> " · Requested $cameraSize"
                 else -> " · Photos ${actual.joinToString("×")}"
             }
-            report(CameraCue(hint,source+photoLabel+assessment,interrupted=photos?.storageFull == true,
+            val exposure = if (timing.slow) " · Slow exposure (${timing.exposureNs/1_000_000} ms)" else ""
+            report(CameraCue(hint,source+photoLabel+exposure+assessment,interrupted=photos?.storageFull == true,
                 warning=problem != null || stalled,striped=striped,stalled=stalled,movement=movement),stats,guide.progress)
         } catch (e: Exception) {
             android.util.Log.e("SplatLab","Camera capture stopped",e)
