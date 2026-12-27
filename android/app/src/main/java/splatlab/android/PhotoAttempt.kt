@@ -28,6 +28,7 @@ internal fun checkLabel(key: String) = when (key) {
     "blur" -> "Blur"
     "insufficientDetail" -> "Too little detail"
     "insufficientOverlap" -> "Too little overlap"
+    "photoOverlapVerified" -> "Room overlap confirmed from photos after depth disagreement"
     "weakMatches" -> "Too few matching details"
     "cameraError" -> "Camera error"
     else -> key
@@ -98,13 +99,20 @@ internal fun checkCameraImage(imageNs: Long, cameraNs: Long, frameNs: Long,
 }
 
 /** Keep only text and timing between attempts, never rejected camera buffers. */
-internal class CaptureProgress {
+internal class CaptureProgress(private val room: Boolean = false) {
     private var since: Long? = null
     private var nextAttempt = 0L
     var skipped: PhotoAttempt.Skipped? = null
         private set
     var lastResult = ""
         private set
+    // Keep the same target across pauses, small pose changes and transient
+    // camera failures. Only a saved photo advances the reference.
+    var matchingRoom = false
+        private set
+
+    fun early(normal: Boolean, elapsedNs: Long?) =
+        (!normal && !matchingRoom) || elapsedNs != null && elapsedNs < 400_000_000L
 
     fun reset() {
         since = null
@@ -123,10 +131,14 @@ internal class CaptureProgress {
         nextAttempt = if (skipped?.retryNextFrame == true) time else time+120_000_000L
         lastResult = when (result) {
             is PhotoAttempt.Taken -> {
+                matchingRoom = false
                 since = time
                 "Photo saved" + result.detail
             }
-            is PhotoAttempt.Skipped -> checkLabel(result.key) + " · " + result.detail
+            is PhotoAttempt.Skipped -> {
+                if (room && result.recoverView) matchingRoom = true
+                checkLabel(result.key) + " · " + result.detail
+            }
         }
     }
 

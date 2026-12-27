@@ -6,6 +6,37 @@ import javax.imageio.ImageIO
 import kotlin.test.*
 
 class PhotoSelectorTest {
+    @Test fun roomCanVerifyOverlapWhenAutomaticDepthShifts() {
+        fun automatic(x: Int, mm: Int, seed: Int = 0): Sample {
+            val s = sample(x,true,seed=seed)
+            s.mm.fill(mm)
+            return s.copy(frame=s.frame.copy(depth=s.frame.depth!!.copy(source="arcore-automatic")))
+        }
+        val selector = PhotoSelector(ScanMode.ROOM)
+        assertNull(selector.evaluate(automatic(0,1000)).issue)
+        selector.commit()
+        // A newly estimated wall depth must not hide an unrelated image,
+        // a duplicate or a real jump across the room.
+        assertNotNull(selector.evaluate(automatic(28,800,41)).issue)
+        assertNotNull(selector.evaluate(automatic(0,800)).issue)
+        assertTrue(selector.evaluate(automatic(80,800)).insufficientOverlap)
+        val view = selector.evaluate(automatic(28,800),early=true)
+        assertNull(view.hint,view.toString())
+        assertFalse(view.waitForMotion)
+        assertTrue(view.depthOverlap!! < 65)
+        assertTrue(view.overlap!! >= 65)
+        selector.commit()
+        val next = selector.evaluate(automatic(56,1000))
+        assertNull(next.hint,next.toString())
+        assertTrue(next.overlap!! >= 65)
+        for (mode in ScanMode.entries.filter { it != ScanMode.ROOM }) {
+            val other = PhotoSelector(mode)
+            other.evaluate(automatic(0,1000))
+            other.commit()
+            assertTrue(other.evaluate(automatic(28,800)).insufficientOverlap)
+        }
+    }
+
     @Test fun neverCommitAReferenceThatCanOnlyMatchInOneRegion() {
         val selector = PhotoSelector(ScanMode.ROOM)
         val concentrated = sample(0,false)

@@ -7,6 +7,36 @@ import splatlab.ScanMode
 import splatlab.orbitRecording
 
 class PhotoAttemptTest {
+    @Test fun roomKeepsTheSameRecoveryTargetUntilANewPhotoIsTaken() {
+        val progress = CaptureProgress(room=true)
+        val rejected = PhotoAttempt.Skipped("insufficientOverlap","Go back",recoverView=true)
+        val motion = PhotoAttempt.Skipped("waitingForMovement","Step sideways",needsMotion=true)
+        assertTrue(progress.early(false,500_000_000))
+        progress.record(0,rejected)
+        assertFalse(progress.ready(200_000_000,false))
+        assertTrue(progress.matchingRoom)
+        progress.record(350_000_000,motion)
+        assertTrue(progress.matchingRoom)
+        assertTrue(progress.early(false,350_000_000))
+        assertFalse(progress.early(false,500_000_000))
+        progress.reset()
+        assertTrue(progress.matchingRoom)
+        progress.record(550_000_000,PhotoAttempt.Taken(orbitRecording().read(0)))
+        assertFalse(progress.matchingRoom)
+        assertTrue(progress.early(false,500_000_000))
+        val other = CaptureProgress()
+        other.record(0,rejected)
+        assertFalse(other.matchingRoom)
+    }
+
+    @Test fun referenceFollowsScreenRotationAndCrop() {
+        fun angle(x: Float,y: Float) = referenceRotation(floatArrayOf(0f,0f,0f,0f,.5f,.5f,x,y))
+        assertEquals(90,angle(.5f,.1f))
+        assertEquals(-90,angle(.5f,.9f))
+        assertEquals(0,angle(.9f,.5f))
+        assertEquals(180,angle(.1f,.5f))
+    }
+
     @Test fun cameraClockReportsMissingAndRepeatedTimestampsOnceThenRecovers() {
         val clock = FrameClock()
         val check = FrameClock.Tick.CHECK

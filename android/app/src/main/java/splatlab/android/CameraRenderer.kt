@@ -36,7 +36,20 @@ internal fun trackingHint(reason: TrackingFailureReason, suggestTorch: Boolean) 
 
 internal data class CameraCue(val action: String, val detail: String = "", val interrupted: Boolean = false,
                              val warning: Boolean = false, val striped: Boolean = false, val stalled: Boolean = false,
-                             val movement: CameraMovement? = null, val problemTitle: String? = null)
+                             val movement: CameraMovement? = null, val problemTitle: String? = null,
+                             val reference: RoomReference? = null)
+
+internal data class RoomReference(val sample: Sample, val rotation: Int)
+
+// The preview's top edge in camera texture coordinates also gives the
+// rotation from the stored sensor image to the current screen.
+internal fun referenceRotation(uv: FloatArray): Int {
+    val x = uv[6]-uv[4]
+    val y = uv[7]-uv[5]
+    return if (kotlin.math.abs(x) > kotlin.math.abs(y)) {
+        if (x > 0) 0 else 180
+    } else if (y < 0) 90 else -90
+}
 
 internal fun selectionHint(hasPhotos: Boolean, running: Boolean) = when {
     hasPhotos -> "Bring the selected object back into view."
@@ -103,7 +116,7 @@ internal class CameraRenderer(
         private set
     private val quality = splatlab.CaptureQuality()
     private val selector = splatlab.PhotoSelector(guide.mode)
-    private val capture = CaptureProgress()
+    private val capture = CaptureProgress(isRoom)
     private val clock = FrameClock()
     private var exposureCheck = 0L
     private val timing = ExposureTiming(objectMode)
@@ -116,7 +129,8 @@ internal class CameraRenderer(
         val assessment = (decision.overlap?.let {
             " · Estimated overlap $it% · ${decision.matches}/${decision.probes} patches matched"
         } ?: if (decision.issue == PhotoIssue.DETAIL) " · ${decision.probes} usable patches" else "") +
-            if (decision.recovered) " · Matched after noise reduction" else ""
+            (if (decision.recovered) " · Matched after noise reduction" else "") +
+            (decision.depthOverlap?.let { " · Verified from photos (depth estimated $it%)" } ?: "")
         val hint = when {
             decision.waitForMotion -> "View barely changed. Take a small step sideways."
             decision.retrace -> "Too few details match. Move back toward the last photo and pause."
@@ -124,7 +138,10 @@ internal class CameraRenderer(
             decision.issue != null -> decision.hint
             !recording.simulated && candidate.frame.objectCrop -> quality.check(candidate)
             else -> null
-        } ?: return PhotoAttempt.Taken(candidate,assessment)
+        } ?: run {
+            if (decision.depthOverlap != null) recording.countCheck("photoOverlapVerified")
+            return PhotoAttempt.Taken(candidate,assessment)
+        }
         val key = decision.issue?.key ?: if (decision.waitForMotion) "waitingForMovement" else "selectionQuality"
         return PhotoAttempt.Skipped(key,hint,hint+assessment,
             recoverView=decision.insufficientOverlap || decision.retrace,
@@ -430,7 +447,7 @@ internal class CameraRenderer(
                     steadying -> recording.countCheck("waitingForStability")
                 }
                 if (attempt && !steadying) {
-                    val early = !normal || previous != null && frame.timestamp-previous.timestampNs.toLong() < 400_000_000L
+                    val early = capture.early(normal,previous?.let { frame.timestamp-it.timestampNs.toLong() })
                     val result = captureSample(frame,pose,recording.frames.size+1,rendered,
                         if (picker.boxes.isEmpty()) null else selection.kept,
                         room = isRoom, objectMode = objectMode, photos = photos) { selectPhoto(it,early) }
@@ -447,7 +464,7 @@ internal class CameraRenderer(
                         stats = coverage.stats(coverage.points.size)
                     }
                 }
-                if (running && !recording.full && recording.frames.isNotEmpty()) {
+                if (running && !recording.full && recording.frames.isNotEmpty() && !capture.matchingRoom) {
                     val display = origin.pose.inverse().compose(camera.displayOrientedPose)
                     val screen = ScanPose(display.rotationQuaternion.map { it.toDouble() },pose.tMeters)
                     movement = cameraMovement(guide.mode,recording.frames,screen,guide.progress,view,
@@ -467,12 +484,17 @@ internal class CameraRenderer(
             val skipped = capture.skipped
             val missed = picker.active && (rendered == null || selection.count == 0)
             val storageBlocked = photos?.storageFull == true
+            val reference = if (running && capture.matchingRoom && !storageBlocked)
+                RoomReference(recording.read(recording.frames.lastIndex),referenceRotation(uv)) else null
             val tilt = running && guide.mode == ScanMode.FULL && !view.levelEnough && !missed && !storageBlocked
             if (tilt) movement = view.levelCorrection()
             else if (storageBlocked || missed || skipped != null && !skipped.recoverView && !skipped.needsMotion)
                 movement = null
             val problem = when {
                 storageBlocked -> "Free up space, then save your scan."
+                reference != null && (skipped == null || skipped.recoverView || skipped.needsMotion ||
+                    skipped.key == "weakMatches") ->
+                    "Match the last photo, then take a small step sideways."
                 skipped != null && (!skipped.needsMotion || movement == null) -> skipped.hint
                 encoding -> "Waiting for the previous photo to finish saving."
                 missed -> selectionHint(recording.frames.isNotEmpty(),running)
@@ -508,7 +530,7 @@ internal class CameraRenderer(
             }
             send(CameraCue(hint,source,interrupted=storageBlocked,
                 warning=problem != null || stalled,striped=striped,stalled=stalled,movement=movement,
-                problemTitle=if (storageBlocked) "Storage unavailable" else null))
+                problemTitle=if (storageBlocked) "Storage unavailable" else null,reference=reference))
         } catch (e: Exception) {
             android.util.Log.e("SplatLab","Camera capture stopped",e)
             recording.countCheck("cameraError")

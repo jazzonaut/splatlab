@@ -15,7 +15,7 @@ internal enum class PhotoIssue(val key: String, val hint: String) {
 internal data class PhotoDecision(val issue: PhotoIssue? = null, val overlap: Int? = null,
                                   val matches: Int = 0, val probes: Int = 0,
                                   val waitForMotion: Boolean = false, val recovered: Boolean = false,
-                                  val retrace: Boolean = false) {
+                                  val retrace: Boolean = false, val depthOverlap: Int? = null) {
     val hint get() = issue?.hint
     val insufficientOverlap get() = issue == PhotoIssue.OVERLAP
 }
@@ -26,6 +26,7 @@ internal class PhotoSelector(mode: ScanMode) {
     private var pending: SelectionView? = null
     private val sharpness = mutableListOf<Double>()
     private var failures = 0
+    private val room = mode == ScanMode.ROOM
     private val objectMode = mode == ScanMode.FULL || mode == ScanMode.PARTIAL
 
     fun evaluate(sample: Sample, early: Boolean = false): PhotoDecision {
@@ -50,8 +51,22 @@ internal class PhotoSelector(mode: ScanMode) {
         val n = a.probes.size
         val required = max(4,ceil(n*.28).toInt())
         var recovered = false
+        var depthOverlap: Int? = null
+        var projected = 100
         fun result(issue: PhotoIssue?, wait: Boolean = false) =
-            PhotoDecision(issue,link.overlap,link.matches,n,wait,recovered)
+            PhotoDecision(issue,min(projected,link.overlap),link.matches,n,wait,recovered,depthOverlap=depthOverlap)
+        // Automatic depth can shift as the phone learns a wall's distance.
+        // Only reconsider an occlusion veto, never an out-of-frame view.
+        // Verify the same pair independently using the RGB-only matcher.
+        if (room && !a.crop && !b.crop && (a.automatic || b.automatic) &&
+            link.overlap < 65 && link.projectedOverlap >= 65) {
+            val rgb = PhotoLink(a,b,ignoreDepth=true)
+            if (rgb.overlap >= 65 && rgb.matches >= max(8,ceil(n*.4).toInt()) && rgb.regions >= 4) {
+                depthOverlap = link.overlap
+                projected = link.projectedOverlap
+                link = rgb
+            }
+        }
         if (link.overlap < 65) return result(PhotoIssue.OVERLAP)
         if (link.matches < required || link.regions < 2) {
             // Retry against the same saved photo. Smoothing suppresses independent
@@ -66,7 +81,7 @@ internal class PhotoSelector(mode: ScanMode) {
         failures = 0
         // Accept an intermediate view before a normal movement threshold
         // would lose overlap, but don't spend slots on tiny changes.
-        if (early && link.overlap > 85) return result(null,true)
+        if (early && min(projected,link.overlap) > 85) return result(null,true)
         if (link.motion < .006 || link.motion < .035 && (!objectMode || link.baseline < .03))
             return result(PhotoIssue.MOTION)
         pending = b
@@ -102,6 +117,7 @@ private class SelectionView(sample: Sample) {
         pixels
     }
     val depth = IntArray(w*h)
+    val automatic = sample.frame.depth?.source == "arcore-automatic"
     val crop = sample.frame.objectCrop && sample.frame.depth?.source != "arcore-features"
     val probes = ArrayList<Int>(80)
     val regions = IntArray(80)
@@ -204,7 +220,8 @@ private class SelectionView(sample: Sample) {
     }
 }
 
-private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boolean = false) {
+private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boolean = false,
+                        private val ignoreDepth: Boolean = false) {
     private val reference = if (denoise) a.smoothed else a.gray
     private val current = if (denoise) b.smoothed else b.gray
     private val offset = b.pose.rotate(a.pose.center-b.pose.center,true)
@@ -216,6 +233,7 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
     val matches: Int
     val motion: Double
     val overlap: Int
+    val projectedOverlap: Int
 
     init {
         val shifts = mutableListOf<Double>()
@@ -243,7 +261,7 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
             var range = 0.0
             var shift = 0.0
             // Sweep inverse depth along the epipolar line when depth is absent.
-            val measured = a.depth[i]
+            val measured = if (ignoreDepth) 0 else a.depth[i]
             val steps = if (measured > 0) 4 else (baseline*b.k.fx*6).toInt().coerceIn(4,64)
             var lastU = -100
             var lastV = -100
@@ -276,7 +294,10 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
         matches = shifts.size
         motion = shifts.sorted().getOrNull(matches/2) ?: 0.0
         val fallback = ranges.sorted().getOrNull(matches/2) ?: 1.0
-        overlap = (100*min(visible(a,b,fallback),visible(b,a,fallback))).roundToInt()
+        val forward = visible(a,b,fallback)
+        val backward = visible(b,a,fallback)
+        projectedOverlap = min(forward.projected,backward.projected)
+        overlap = min(forward.visible,backward.visible)
     }
 
     // Zero-mean normalized correlation tolerates a change in gain or brightness.
@@ -295,7 +316,9 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
         return if (variance < MIN_VARIANCE) 0.0 else dot/(norm*sqrt(variance.toDouble()))
     }
 
-    private fun visible(from: SelectionView, to: SelectionView, fallback: Double): Double {
+    private data class Coverage(val projected: Int, val visible: Int)
+
+    private fun visible(from: SelectionView, to: SelectionView, fallback: Double): Coverage {
         // Precompute the relative transform once per direction on the GL thread.
         fun rotate(p: Vec) = to.pose.rotate(from.pose.rotate(p),true)
         val right = rotate(Vec(1.0,0.0,0.0))
@@ -304,8 +327,9 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
         val origin = to.pose.rotate(from.pose.center-to.pose.center,true)
         var total = 0
         var inside = 0
+        var projected = 0
         for (y in 1 until from.h step 3) for (x in 1 until from.w step 3) {
-            val mm = from.depth[y*from.w+x]
+            val mm = if (ignoreDepth) 0 else from.depth[y*from.w+x]
             if (from.crop && mm == 0) continue
             total++
             val distance = if (mm > 0) mm*.001 else fallback
@@ -318,9 +342,11 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
             if (xx !in 0 until to.w || yy !in 0 until to.h) continue
             val other = to.depth[yy*to.w+xx]
             if (to.crop && other == 0) continue
+            projected++
             if (mm > 0 && other > 0 && z*1000 > other*1.12+40) continue
             inside++
         }
-        return inside.toDouble()/max(1,total)
+        fun percent(n: Int) = (100.0*n/max(1,total)).roundToInt()
+        return Coverage(percent(projected),percent(inside))
     }
 }

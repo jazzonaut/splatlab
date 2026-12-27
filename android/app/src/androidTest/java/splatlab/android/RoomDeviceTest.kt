@@ -14,6 +14,24 @@ import kotlin.math.*
 class RoomDeviceTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun recoveryShowsTheLastSavedPhotoInPortrait() {
+        val reference = RoomReference(orbitRecording().read(0),90)
+        val cue = CameraCue("Match the last photo.",warning=true,stalled=true,reference=reference)
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                androidx.compose.foundation.layout.Column {
+                    LastRoomPhoto(reference,androidx.compose.ui.Modifier)
+                    ScanCoach(ScanMode.ROOM,2,GuideProgress(),cue,true,false,false,false)
+                }
+            }
+        }
+        ui.onNodeWithText("Matching last photo").assertExists()
+        ui.onNodeWithText("Match the last photo.").assertExists()
+        val photo = ui.onNodeWithContentDescription("Last saved room view").assertIsDisplayed()
+        val bounds = photo.fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.height > bounds.width)
+    }
+
     @Test fun roomCaptureReplayTrainingAndMesh() {
         val root = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("room-"+System.nanoTime())
         val recording = Recording("Room",true)

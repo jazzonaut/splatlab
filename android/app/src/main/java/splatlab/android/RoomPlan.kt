@@ -1,6 +1,9 @@
 package splatlab.android
 
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -8,12 +11,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import splatlab.*
 import kotlin.math.*
+
+@Composable
+internal fun LastRoomPhoto(reference: RoomReference, modifier: Modifier) {
+    val image = remember(reference) {
+        val (w,h) = reference.sample.frame.imageSize
+        val rgb = Bitmap.createBitmap(reference.sample.colors,w,h,Bitmap.Config.ARGB_8888)
+        val matrix = Matrix().apply { setRotate(reference.rotation.toFloat()) }
+        Bitmap.createBitmap(rgb,0,0,w,h,matrix,false).asImageBitmap()
+    }
+    Surface(modifier,shape=MaterialTheme.shapes.medium,color=Color(0xf20a171f)) {
+        Column(Modifier.padding(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Text("Last photo",style=MaterialTheme.typography.labelMedium,color=Color(0xffffcc83))
+            Image(image,"Last saved room view",Modifier.fillMaxWidth().aspectRatio(image.width.toFloat()/image.height))
+        }
+    }
+}
 
 @Composable
 internal fun RoomPlan(map: RoomMap, modifier: Modifier, compact: Boolean = false) {

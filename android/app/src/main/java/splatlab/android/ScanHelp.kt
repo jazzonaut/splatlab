@@ -30,7 +30,7 @@ internal fun GuideButton(mode: splatlab.ScanMode? = null, beforeOpen: () -> Unit
                     null -> "Choose Full object to walk all the way around, Partial object for one side, Surface for flat areas, or Room to map the walls. Free lets you choose your own path."
                     splatlab.ScanMode.FULL -> "Walk around the object with the camera pointed at its center. The white dot shows your angle. Fill the gaps in the ring, then lift the phone to see the top."
                     splatlab.ScanMode.PARTIAL -> "Walk in a short arc. Keep both edges of the side you want in view. You can stop without circling the object."
-                    splatlab.ScanMode.ROOM -> "Walk along the walls. The arrow shows you on the map. Visit blank areas, look up and down, then return to the white start dot."
+                    splatlab.ScanMode.ROOM -> "Walk along the walls. If the last photo appears, line up the same features and take a small step sideways. The inset disappears when the next photo saves. Visit blank areas, look up and down, then return to the white start dot."
                     splatlab.ScanMode.SURFACE -> "Slide sideways while facing the surface. Move down a little and sweep back. Keep some of the previous row in view."
                     splatlab.ScanMode.FREE -> "Take slow steps sideways. Keep part of the last view in each new photo. Turning in place can leave gaps."
                 })
