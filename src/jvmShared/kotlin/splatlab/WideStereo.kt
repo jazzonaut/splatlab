@@ -90,10 +90,11 @@ internal class WideStereo(private val frames: List<Frame>,private val quality: B
         return Sample(f,ref.sample.colors,mm,q)
     }
 
-    fun prepare() {
+    fun prepare(meter: BuildMeter? = null) {
         for (i in frames.indices) {
             val s = sweep(i,small,null)
             coarse[i] = s.copy(colors=IntArray(0))
+            meter?.advance()
         }
         cache.clear()
     }

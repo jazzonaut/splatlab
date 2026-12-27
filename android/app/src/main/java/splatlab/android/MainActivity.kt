@@ -274,8 +274,7 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
     }
     MaterialTheme(colorScheme = labColors) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ScanLayout(trainer) {
                 TextButton(onClick = back, enabled = !trainer.running) { Text("Library") }
                 if (replay == null) {
                     Text(if (result == null) "Loading scan…" else "Could not read this scan")
@@ -372,5 +371,14 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ScanLayout(trainer: Reconstruction, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        if (trainer.running) BuildStatus(trainer)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),content=content)
     }
 }

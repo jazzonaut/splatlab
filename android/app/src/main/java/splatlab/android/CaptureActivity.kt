@@ -277,7 +277,7 @@ class CaptureActivity : ComponentActivity() {
                                     RoomPlan(map,Modifier.align(Alignment.TopEnd).padding(top=64.dp,end=10.dp)
                                         .width(if (running) 148.dp else 206.dp),compact=running)
                                 }
-                                if (running && !saving) status.reference?.let {
+                                if (running && !saving && !status.aligned) status.reference?.let {
                                     LastRoomPhoto(it,Modifier.align(Alignment.TopStart)
                                         .padding(top=64.dp,start=10.dp).width(108.dp).heightIn(max=220.dp))
                                 }

@@ -32,6 +32,18 @@ class RoomDeviceTest {
         assertTrue(bounds.height > bounds.width)
     }
 
+    @Test fun matchedViewShowsMovementAndEvidence() {
+        val reference = RoomReference(orbitRecording().read(0),90)
+        val cue = CameraCue("Move 5–10 cm sideways.",warning=true,reference=reference,aligned=true,
+            evidence="98% overlap · 53/65 details matched")
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent { ScanCoach(ScanMode.ROOM,82,GuideProgress(),cue,true,false,false,false) }
+        }
+        ui.onNodeWithText("View matched").assertIsDisplayed()
+        ui.onNodeWithText("Matching last photo").assertDoesNotExist()
+        ui.onNodeWithText(cue.evidence!!).assertIsDisplayed()
+    }
+
     @Test fun roomCaptureReplayTrainingAndMesh() {
         val root = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("room-"+System.nanoTime())
         val recording = Recording("Room",true)

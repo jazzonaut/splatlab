@@ -29,6 +29,7 @@ internal fun checkLabel(key: String) = when (key) {
     "insufficientDetail" -> "Too little detail"
     "insufficientOverlap" -> "Too little overlap"
     "photoOverlapVerified" -> "Room overlap confirmed from photos after depth disagreement"
+    "roomReconnected" -> "Reconnected through a recent room photo"
     "weakMatches" -> "Too few matching details"
     "cameraError" -> "Camera error"
     else -> key
@@ -69,7 +70,7 @@ internal sealed interface PhotoAttempt {
     data class Taken(val sample: Sample, val detail: String = "") : PhotoAttempt
     data class Skipped(val key: String, val hint: String, val detail: String = hint,
                        val retryNextFrame: Boolean = false, val recoverView: Boolean = false,
-                       val needsMotion: Boolean = false) : PhotoAttempt
+                       val needsMotion: Boolean = false, val evidence: String? = null) : PhotoAttempt
 }
 
 // ARCore supplies the image for this frame. Some devices report its time
@@ -106,16 +107,21 @@ internal class CaptureProgress(private val room: Boolean = false) {
         private set
     var lastResult = ""
         private set
-    // Keep the same target across pauses, small pose changes and transient
-    // camera failures. Only a saved photo advances the reference.
+    // Keep checking even at the exact reference pose. A verified match
+    // changes the instruction before a new photo is eligible to save.
+    var aligned = false
+        private set
     var matchingRoom = false
         private set
+
+    fun canCheck(ready: Boolean, full: Boolean) = !full && (ready || matchingRoom)
 
     fun early(normal: Boolean, elapsedNs: Long?) =
         (!normal && !matchingRoom) || elapsedNs != null && elapsedNs < 400_000_000L
 
     fun reset() {
         since = null
+        aligned = false
         nextAttempt = 0L
         skipped = null
     }
@@ -132,11 +138,13 @@ internal class CaptureProgress(private val room: Boolean = false) {
         lastResult = when (result) {
             is PhotoAttempt.Taken -> {
                 matchingRoom = false
+                aligned = false
                 since = time
                 "Photo saved" + result.detail
             }
             is PhotoAttempt.Skipped -> {
                 if (room && result.recoverView) matchingRoom = true
+                if (matchingRoom) aligned = result.needsMotion
                 checkLabel(result.key) + " · " + result.detail
             }
         }

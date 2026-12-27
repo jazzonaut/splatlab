@@ -13,13 +13,14 @@ internal class RefineStats {
     var stereo = 0
     var added = 0
     var split = 0
+    var textureSplits = 0
     var pruned = 0
     var selected = 0
     var cameras = emptyList<Frame>()
     var width = 0
     var before = 0.0
     var after = 0.0
-    override fun toString() = "edges=$edges loops=$loops calibrated=$calibrated stereo=$stereo added=$added split=$split pruned=$pruned selected=$selected width=$width validation=$before->$after"
+    override fun toString() = "edges=$edges loops=$loops calibrated=$calibrated stereo=$stereo added=$added split=$split texture=$textureSplits pruned=$pruned selected=$selected width=$width validation=$before->$after"
 }
 
 internal fun Sample.reduced(limit: Int): Sample {

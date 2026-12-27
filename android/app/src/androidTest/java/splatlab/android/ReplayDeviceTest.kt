@@ -101,8 +101,9 @@ class ReplayDeviceTest {
             ui.activityRule.scenario.recreate()
             ui.onNodeWithText("Scan $id").performScrollTo().performClick()
             ui.waitUntil(10000) {
-                ui.onAllNodesWithText("View point cloud").fetchSemanticsNodes().isNotEmpty()
+                ui.onAllNodesWithText("Scan tools and exports").fetchSemanticsNodes().isNotEmpty()
             }
+            ui.onNodeWithText("Scan tools and exports").performScrollTo().performClick()
             ui.onNodeWithText("Export dataset ZIP").performScrollTo().assertIsEnabled()
             ui.onNodeWithText("View point cloud").performScrollTo().performClick()
             ui.onNodeWithText("13896 points").assertExists()

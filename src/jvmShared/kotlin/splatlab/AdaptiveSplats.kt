@@ -24,6 +24,8 @@ internal class AdaptiveSplats(model: SplatModel, private val capacity: Int) {
     private val order = LongArray(capacity)
     private val proj = FloatArray(8*capacity)
     private var firstPass = true
+    // Three RGB first moments along the local Gaussian axes, plus mass.
+    private val moments by lazy { FloatArray(10*capacity) }
     private val grad by lazy { FloatArray(16*capacity) }
 
     init { require(count <= capacity && capacity <= SplatModel.LIMIT) }
@@ -138,7 +140,7 @@ internal class AdaptiveSplats(model: SplatModel, private val capacity: Int) {
     }
 
     fun render(f: Frame, target: IntArray? = null, train: Boolean = false,
-               tick: ()->Unit = {}, output: ((Int,FloatArray,FloatArray,FloatArray)->Unit)? = null): Double {
+               tick: ()->Unit = {}, collectTexture: Boolean = false, output: ((Int,FloatArray,FloatArray,FloatArray)->Unit)? = null): Double {
         val (w,h) = f.imageSize
         val n = project(f)
         val remain = FloatArray(w*ROWS)
@@ -151,6 +153,7 @@ internal class AdaptiveSplats(model: SplatModel, private val capacity: Int) {
         val back = pose.rotate(Vec(0.0,0.0,1.0))
         val l = f.intrinsicsPx
         val g = if (train) grad else null
+        val detail = if (collectTexture) moments else null
         var error = 0.0
         for (start in 0 until h step ROWS) {
             tick()
@@ -169,6 +172,25 @@ internal class AdaptiveSplats(model: SplatModel, private val capacity: Int) {
                     val e = (rgb shr (16-c*8) and 255)/255f-pixel[p*3+c]
                     residual[p*3+c] = e
                     error += e*e
+                }
+            }
+            if (detail != null) {
+                composite(w,start,end,n,remain) { p,k,weight,_,gx,gy ->
+                    val j = k/2
+                    val z = proj[j+7]
+                    val x = gx*l.fx/z
+                    val y = -gy*l.fy/z
+                    val t = (gx*(proj[j]-l.cx)+gy*(proj[j+1]-l.cy))/z
+                    val dx = (right.x*x+up.x*y+back.x*t).toFloat()
+                    val dy = (right.y*x+up.y*y+back.y*t).toFloat()
+                    val dz = (right.z*x+up.z*y+back.z*t).toFloat()
+                    val base = k/16*10
+                    detail[base+9] += weight
+                    for (axis in 0..2) {
+                        val m = k+3+axis*3
+                        val dot = d[m]*dx+d[m+1]*dy+d[m+2]*dz
+                        for (c in 0..2) detail[base+axis*3+c] += weight*dot*residual[3*p+c]
+                    }
                 }
             }
             if (g == null) continue
@@ -295,6 +317,66 @@ internal class AdaptiveSplats(model: SplatModel, private val capacity: Int) {
         }
         firstPass = false
         grad.fill(0f)
+    }
+
+    fun restore(winner: SplatModel) {
+        require(winner.count <= capacity)
+        winner.data.copyInto(d)
+        count = winner.count
+    }
+
+    // A broad single-color splat can straddle two different surface colors.
+    // Split where the signed residual consistently changes across the splat
+    // in the training views. Opposite observations cancel rather than imprint
+    // an edge from a single misregistered camera.
+    fun splitTexture(): Int {
+        val old = count
+        val scores = LongArray(old)
+        val axes = IntArray(old)
+        var n = 0
+        for (i in 0 until old) {
+            val j = i*10
+            val mass = moments[j+9]
+            if (mass < 4f) continue
+            var best = 0f
+            for (axis in 0..2) {
+                var score = 0f
+                for (c in 0..2) {
+                    val delta = moments[j+axis*3+c]/mass
+                    score += delta*delta
+                }
+                if (score > best) { best = score; axes[i] = axis }
+            }
+            if (best < .0004f) continue
+            val priority = best*min(256f,mass)
+            scores[n++] = (priority.toBits().toLong() shl 32) or i.toLong()
+        }
+        java.util.Arrays.sort(scores,0,n)
+        for (index in n-1 downTo 0) {
+            if (count == capacity) break
+            val i = scores[index].toInt()
+            val axis = axes[i]
+            val k = 16*i
+            val j = 16*count++
+            d.copyInto(d,j,k,k+16)
+            val offset = d.vector(k+3+axis*3)*.65
+            d.put(k,d.vector(k)-offset)
+            d.put(j,d.vector(j)+offset)
+            for (c in 0..2) {
+                val m = 3+axis*3+c
+                d[k+m] *= .74f
+                d[j+m] = d[k+m]
+                val delta = (2.2f*moments[i*10+axis*3+c]/moments[i*10+9]).coerceIn(-.32f,.32f)
+                d[k+12+c] = (d[k+12+c]-delta).coerceIn(0f,1f)
+                d[j+12+c] = (d[j+12+c]+delta).coerceIn(0f,1f)
+            }
+            val alpha = d[k+15]
+            // The two narrower footprints still overlap. Reduce each
+            // opacity to avoid darkening the surface by compositing twice.
+            d[k+15] = alpha*(.63f+.15f*alpha)
+            d[j+15] = d[k+15]
+        }
+        return count-old
     }
 
     fun save(file: File) {

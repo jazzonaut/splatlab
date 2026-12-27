@@ -160,7 +160,8 @@ internal fun mobileHoldout(frames: List<Frame>): Set<Int> {
 /** Depth-weighted seeds, optional object cleanup and validation-selected refinement. */
 internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, passes: Int,
                          preview: ((SplatModel) -> Unit)? = null, cleanup: Boolean = true, pick: PhotoPick? = null,
-                         quality: BuildQuality = BuildQuality.QUICK, progress: (Int) -> Unit): MobileResult {
+                         quality: BuildQuality = BuildQuality.QUICK, meter: BuildMeter? = null,
+                         baseEnd: Double = 1.0, progress: (Int) -> Unit): MobileResult {
     val frames = source.frames
     require(passes in 1..8)
     require(frames.size in 4..(if (source.isRoom) ROOM_FRAMES else 32)) { "Capture at least four views." }
@@ -181,7 +182,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     val correction = roomCorrection(source,holdout) { progress(0) }
     val objectMode = (source as? ScanDirectory)?.manifest?.mode in listOf("Partial object","Full object","Object")
     if (cleanup && !simulated && (objectMode || cropped) && frames.all { it.objectCount <= 1 }) {
-        fitPhotoObject(source,pick,holdout,file,passes,preview,progress)?.let { return it }
+        fitPhotoObject(source,pick,holdout,file,passes,preview,meter,baseEnd,progress)?.let { return it }
         require(pick == null) { "Could not match this subject across views. Try another tap or reset the target." }
     }
     val fit = if (cleanup && cropped && !simulated && frames.all { it.depth != null && it.objectCount <= 1 }) {
@@ -190,8 +191,10 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
     val fusion = if (source.isRoom && !simulated) RoomFusion() else null
     val scenePhotos = !simulated && !cropped && source is ScanDirectory && frames.any { it.photoSize.isNotEmpty() }
     val stereo = if ((fusion != null || scenePhotos) && source is ScanDirectory)
-        SceneStereo(source,holdout,correction) { progress(-3) } else null
+        SceneStereo(source,holdout,correction,meter,.08*baseEnd) { progress(-3) } else null
+    meter?.begin("Building surface depth",frames.size,baseEnd*if (stereo?.stats != null) .88 else .45)
     for (index in frames.indices) {
+        if (index > 0) meter?.advance()
         progress(0)
         val sample = when {
             fit != null -> fit.samples[index] ?: continue
@@ -213,6 +216,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
             if (fresh) grid.add(aligned)
         }
     }
+    meter?.advance()
     require(!cropped || grid.cells.size >= 32) { "Too few points in the box. Reposition it or improve lighting and try again." }
     val geometry = when {
         simulated && source.isRoom -> SimulatedRoom.SOURCE
@@ -296,6 +300,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
             }
         }
     }
+    meter?.begin("Fitting base colors",passes*training.size,baseEnd*.94)
     val scales = grid.scales()
     val initial = score(model)
     var best = initial
@@ -309,6 +314,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
         for (view in training) {
             progress(pass-1)
             model.accumulate(view.frame,view.target)
+            meter?.advance()
         }
         model.update()
         val mse = score(model)
@@ -323,6 +329,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
         progress(pass)
     }
     // Challenge the exact fixed-size winner, keeping it on ties or regressions.
+    meter?.begin("Checking surface coverage",2*training.size,baseEnd)
     val fixedMse = best
     var fixedPass = winner
     var refined = fixed
@@ -340,6 +347,7 @@ internal fun trainMobile(source: FrameSource, simulated: Boolean, file: File, pa
             for (view in training) {
                 progress(passes)
                 refined.accumulate(view.frame,view.target)
+                meter?.advance()
             }
             refined.update()
         }

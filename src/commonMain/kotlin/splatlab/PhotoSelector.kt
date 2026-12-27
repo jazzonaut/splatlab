@@ -15,7 +15,8 @@ internal enum class PhotoIssue(val key: String, val hint: String) {
 internal data class PhotoDecision(val issue: PhotoIssue? = null, val overlap: Int? = null,
                                   val matches: Int = 0, val probes: Int = 0,
                                   val waitForMotion: Boolean = false, val recovered: Boolean = false,
-                                  val retrace: Boolean = false, val depthOverlap: Int? = null) {
+                                  val retrace: Boolean = false, val depthOverlap: Int? = null,
+                                  val earlier: Int = 0) {
     val hint get() = issue?.hint
     val insufficientOverlap get() = issue == PhotoIssue.OVERLAP
 }
@@ -23,13 +24,14 @@ internal data class PhotoDecision(val issue: PhotoIssue? = null, val overlap: In
 /** Resolution-bounded camera checks. The reference advances only after append. */
 internal class PhotoSelector(mode: ScanMode) {
     private var last: SelectionView? = null
+    private val recent = ArrayDeque<SelectionView>()
     private var pending: SelectionView? = null
     private val sharpness = mutableListOf<Double>()
     private var failures = 0
     private val room = mode == ScanMode.ROOM
     private val objectMode = mode == ScanMode.FULL || mode == ScanMode.PARTIAL
 
-    fun evaluate(sample: Sample, early: Boolean = false): PhotoDecision {
+    fun evaluate(sample: Sample, early: Boolean = false, recovering: Boolean = false): PhotoDecision {
         pending = null
         val b = SelectionView(sample)
         if (b.dark > .87) return PhotoDecision(PhotoIssue.DARK)
@@ -47,6 +49,39 @@ internal class PhotoSelector(mode: ScanMode) {
             pending = b
             return PhotoDecision()
         }
+        val decision = compare(a,b,early)
+        if (!room || !recovering || decision.issue != PhotoIssue.OVERLAP && decision.issue != PhotoIssue.MATCHES)
+            return decision
+
+        // Reconnect through a nearby saved view if the last one is a dead end.
+        // Require broad, strong evidence and reject repeats of that view too.
+        // Test the closest pose first so a return to a saved pose isn't
+        // accepted as a new view merely because another photo overlaps it.
+        val nearest = recent.withIndex().sortedBy { (_,ref) ->
+            val t = b.pose.center-ref.pose.center
+            val q = b.pose.qxyzw
+            val dot = q.indices.sumOf { q[it]*ref.pose.qxyzw[it] }
+            t.x*t.x+t.y*t.y+t.z*t.z + 4*(1-dot*dot)
+        }
+        for ((i,ref) in nearest) {
+            val measured = PhotoLink(ref,b)
+            // Bound the extra inverse-depth search on the camera thread.
+            val link = if (i == nearest.first().index && measured.canVerifyDepth)
+                PhotoLink(ref,b,ignoreDepth=true) else measured
+            if (!link.strong) continue
+            val overlap = min(measured.projectedOverlap,link.overlap)
+            val matched = PhotoDecision(null,overlap,link.matches,ref.probes.size,
+                depthOverlap=measured.overlap.takeIf { link !== measured },earlier=i+1)
+            if (link.motion < .035) return matched.copy(issue=PhotoIssue.MOTION)
+            if (early && overlap > 85) continue
+            pending = b
+            failures = 0
+            return matched
+        }
+        return decision
+    }
+
+    private fun compare(a: SelectionView, b: SelectionView, early: Boolean): PhotoDecision {
         var link = PhotoLink(a,b)
         val n = a.probes.size
         val required = max(4,ceil(n*.28).toInt())
@@ -58,10 +93,9 @@ internal class PhotoSelector(mode: ScanMode) {
         // Automatic depth can shift as the phone learns a wall's distance.
         // Only reconsider an occlusion veto, never an out-of-frame view.
         // Verify the same pair independently using the RGB-only matcher.
-        if (room && !a.crop && !b.crop && (a.automatic || b.automatic) &&
-            link.overlap < 65 && link.projectedOverlap >= 65) {
+        if (room && link.canVerifyDepth) {
             val rgb = PhotoLink(a,b,ignoreDepth=true)
-            if (rgb.overlap >= 65 && rgb.matches >= max(8,ceil(n*.4).toInt()) && rgb.regions >= 4) {
+            if (rgb.strong) {
                 depthOverlap = link.overlap
                 projected = link.projectedOverlap
                 link = rgb
@@ -90,6 +124,10 @@ internal class PhotoSelector(mode: ScanMode) {
 
     fun commit() {
         val accepted = checkNotNull(pending)
+        if (room) last?.let {
+            recent.addFirst(it)
+            if (recent.size > 4) recent.removeLast()
+        }
         last = accepted
         sharpness.add(accepted.sharp)
         pending = null
@@ -234,6 +272,10 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
     val motion: Double
     val overlap: Int
     val projectedOverlap: Int
+    val canVerifyDepth get() = !a.crop && !b.crop && (a.automatic || b.automatic) &&
+        overlap < 65 && projectedOverlap >= 65
+    val strong get() = overlap >= 65 && regions >= 4 &&
+        matches >= max(8,ceil(a.probes.size*.4).toInt())
 
     init {
         val shifts = mutableListOf<Double>()

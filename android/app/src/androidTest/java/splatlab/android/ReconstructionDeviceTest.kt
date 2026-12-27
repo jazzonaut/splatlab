@@ -40,6 +40,11 @@ class ReconstructionDeviceTest {
                 ui.onNodeWithText(title).performScrollTo().performClick()
             }
             ui.onNodeWithText("Build 3D model").performScrollTo().performClick()
+            if (passes == 8) {
+                ui.onNodeWithText("Estimated progress",substring=true).assertIsDisplayed()
+                ui.onNodeWithText("elapsed",substring=true).assertIsDisplayed()
+                ui.onNodeWithText("Cancel").assertIsDisplayed()
+            }
             ui.waitUntil(180000) {
                 ui.onAllNodesWithText("View 3D model").fetchSemanticsNodes().isNotEmpty()
             }

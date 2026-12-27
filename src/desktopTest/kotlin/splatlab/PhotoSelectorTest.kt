@@ -6,6 +6,30 @@ import javax.imageio.ImageIO
 import kotlin.test.*
 
 class PhotoSelectorTest {
+    @Test fun roomRecoveryCanReconnectWithoutRepeatingAnOlderView() {
+        val gate = PhotoSelector(ScanMode.ROOM)
+        for (x in listOf(0,40,80)) {
+            assertNull(gate.evaluate(sample(x,true)).hint)
+            gate.commit()
+        }
+        assertTrue(gate.evaluate(sample(-12,true)).insufficientOverlap)
+        assertNotNull(gate.evaluate(sample(-12,true,seed=52),recovering=true).issue)
+        assertEquals(PhotoIssue.MOTION,gate.evaluate(sample(0,true),recovering=true).issue)
+        val shifted = sample(0,true)
+        shifted.mm.fill(800)
+        val automatic = shifted.copy(frame=shifted.frame.copy(depth=shifted.frame.depth!!.copy(source="arcore-automatic")))
+        val match = gate.evaluate(automatic,recovering=true)
+        assertEquals(PhotoIssue.MOTION,match.issue)
+        assertEquals(2,match.earlier)
+        assertTrue(match.depthOverlap!! < 65)
+        val result = gate.evaluate(sample(-24,true),recovering=true)
+        assertEquals(2,result.earlier)
+        assertNull(result.issue)
+        assertTrue(result.overlap!! >= 65)
+        gate.commit()
+        assertNull(gate.evaluate(sample(-36,true)).issue)
+    }
+
     @Test fun roomCanVerifyOverlapWhenAutomaticDepthShifts() {
         fun automatic(x: Int, mm: Int, seed: Int = 0): Sample {
             val s = sample(x,true,seed=seed)

@@ -25,6 +25,19 @@ class QualityModelTest {
         }
     }
 
+    @Test fun stageProgressCountsActualWorkAndNeverRegresses() {
+        val updates = mutableListOf<BuildProgress>()
+        val meter = BuildMeter { updates.add(it) }
+        meter.begin("Depth",2,.4)
+        meter.advance()
+        meter.advance()
+        meter.advance()
+        meter.begin("Validation",1,1.0)
+        meter.advance()
+        assertEquals(listOf(0.0,.2,.4,.4,1.0),updates.map { it.fraction })
+        assertEquals(listOf(0,1,2,0,1),updates.map { it.done })
+    }
+
     @Test fun revisitsReduceDriftAndCorrectColorChannels() {
         val samples = scene(true,true)
         val stats = RefineStats()
@@ -46,6 +59,24 @@ class QualityModelTest {
         assertTrue(valid.size > 1200,valid.size.toString())
         assertTrue(valid.count { abs(it-1000) < 70 } > .9*valid.size)
         assertTrue(samples.all { it.mm.isEmpty() })
+    }
+
+    @Test fun textureSplitFitsAColorBoundaryWithinBudget() {
+        val f = scene(false).first().frame
+        val initial = SplatModel.isotropic(listOf(Vec(0.0,0.0,-1.0)),doubleArrayOf(.5,.5,.5),.8,doubleArrayOf(.08))
+        val model = AdaptiveSplats(initial,2)
+        val target = IntArray(96*72)
+        model.render(f) { p,_,remain,_ ->
+            val alpha = 1-remain[p%remain.size]
+            val bright = (alpha*220).roundToInt()
+            val dark = (alpha*35).roundToInt()
+            target[p] = if (p%96 < 48) (bright shl 16) or (dark shl 8) or dark
+                else (dark shl 16) or (bright shl 8) or bright
+        }
+        val before = model.render(f,target,true,collectTexture=true)
+        assertEquals(1,model.splitTexture())
+        assertEquals(2,model.count)
+        assertTrue(model.render(f,target) < before*.7)
     }
 
     @Test fun anisotropicUpdateAndPlyRoundTrip() {

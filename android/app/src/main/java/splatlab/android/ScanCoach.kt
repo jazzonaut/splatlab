@@ -31,6 +31,7 @@ internal fun guidance(mode: ScanMode, count: Int, progress: GuideProgress, cue: 
         cue.problemTitle != null -> cue.problemTitle
         full -> "Photo limit reached"
         cue.interrupted -> if (count == 0) "Getting ready" else "Waiting for camera"
+        running && cue.aligned -> "View matched"
         running && cue.reference != null -> "Matching last photo"
         running && cue.stalled && count == 0 -> "No photos yet"
         running && cue.stalled -> "No new photos"
@@ -60,7 +61,8 @@ internal fun guidance(mode: ScanMode, count: Int, progress: GuideProgress, cue: 
         cue.problemTitle != null -> "See Options → Scan details."
         full -> "You can make the model from the saved scan."
         cue.interrupted -> if (running) "No new photos until the camera is ready." else mode.title
-        running && cue.reference != null -> "Keep at least 65% of the last photo in view."
+        running && cue.evidence != null -> cue.evidence
+        running && cue.reference != null -> "Checking recent saved views."
         running && cue.stalled && count == 0 -> "See Options → Scan details for capture checks."
         count == 0 -> if (running) "Photos are taken automatically." else "The camera takes photos automatically as you move."
         count < 4 -> if (count == 3) "1 more photo to try a 3D model" else "${4-count} more photos to try a 3D model"

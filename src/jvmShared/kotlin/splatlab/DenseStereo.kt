@@ -109,7 +109,7 @@ private class PartnerView(val id: Int, val ref: Photo, val other: Photo) {
 }
 
 internal class DenseStereo(private val inputs: List<Frame>, private val load: (Int) -> Sample,
-                          private val tick: () -> Unit) {
+                          private val meter: BuildMeter? = null, private val tick: () -> Unit) {
     private val cache = linkedMapOf<Int,Photo>()
     private val originals = mutableSetOf<Int>()
     private val calibrated = inputs.toMutableList()
@@ -149,6 +149,7 @@ internal class DenseStereo(private val inputs: List<Frame>, private val load: (I
         val tracks = mutableListOf<Landmark>()
         val patch = IntArray(25)
         for (i in inputs.indices) {
+            if (i > 0) meter?.advance()
             val ref = photo(i)
             val partners = neighbours(i,ref)
             if (partners.isEmpty()) continue
@@ -168,6 +169,7 @@ internal class DenseStereo(private val inputs: List<Frame>, private val load: (I
                 if (obs.size >= 3) tracks.add(Landmark(ref.frame.intrinsicsPx.unproject(x,y,z,ref.pose),obs))
             }
         }
+        meter?.advance()
         return tracks
     }
 
@@ -264,14 +266,16 @@ internal class DenseStereo(private val inputs: List<Frame>, private val load: (I
 
 /** One graph over independent training depth frames. No validation pixels
  * or duplicate sensor timestamps participate in either optimization. */
-internal class SceneStereo(scan: ScanDirectory, excluded: Set<Int>, correction: Vec?, tick: () -> Unit) {
+internal class SceneStereo(scan: ScanDirectory, excluded: Set<Int>, correction: Vec?,
+                           meter: BuildMeter? = null, alignmentEnd: Double = 0.0, tick: () -> Unit) {
     private val ids = scan.frames.indices.filter { i ->
         i !in excluded && scan.frames[i].depth?.let { it.source != "arcore-features" } == true
     }.distinctBy { scan.frames[it].depth!!.timestampNs }
+    init { if (ids.size >= 3) meter?.begin("Aligning photos",ids.size,alignmentEnd) }
     private val engine = if (ids.size < 3) null else DenseStereo(ids.map { scan.frames[it] },{ j ->
         val i = ids[j]
         scan.detail(i,scan.read(i).corrected(correction,i,scan.frames.lastIndex))
-    },tick)
+    },meter,tick)
     val stats get() = engine?.stats
     fun read(index: Int): Sample? {
         val i = ids.indexOf(index)

@@ -11,6 +11,37 @@ import kotlinx.serialization.json.Json
 class QualityReplayTest {
     private fun open(dir: File) = ScanDirectory(dir) { file,w,h -> ImageIO.read(file).getRGB(0,0,w,h,null,0,w) }
 
+    @Test fun compareRoomBuild() {
+        val root = System.getenv("SPLATLAB_ROOM_SCAN")?.let(::File) ?: return
+        val scan = open(root)
+        val out = File("build/room-detail").apply { mkdirs() }
+        val log = out.resolve("timing.txt")
+        log.writeText("")
+        val start = System.nanoTime()
+        fun time() = (System.nanoTime()-start)/1_000_000_000.0
+        val file = out.resolve("check.ply")
+        var last = 0.0
+        val meter = BuildMeter { p ->
+            if (p.done == 0) log.appendText("${time()} $p\n")
+            assertTrue(p.fraction+1e-10 >= last)
+            last = p.fraction
+        }
+        val result = buildModel(scan,file,BuildQuality.HIGH,meter=meter) {}
+        assertEquals(1.0,last,1e-8)
+        log.appendText("${time()} count=${result.count} ${result.refinement}\n")
+        assertTrue(result.bestMse <= result.initialMse)
+        val previous = System.getenv("SPLATLAB_ROOM_MODEL")?.let(::File) ?: return
+        for (ply in listOf(previous,file)) {
+            val saved = ply.inputStream().use(SplatModel::read)
+            val model = AdaptiveSplats(saved,saved.count)
+            val errors = validationIds(scan).map { id ->
+                val s = scan.detail(id,scan.read(id),1280)
+                model.render(s.frame,s.colors)
+            }
+            log.appendText("count=${saved.count} error=${errors.average()}\n")
+        }
+    }
+
     @Test fun completeArchives() {
         val root = System.getenv("SPLATLAB_QUALITY_SCANS")?.let(::File) ?: return
         val out = File("build/quality-full").apply { mkdirs() }

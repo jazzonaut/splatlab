@@ -18,6 +18,9 @@ import splatlab.SplatModel
 import splatlab.prepareTraining
 import splatlab.buildModel
 import splatlab.BuildQuality
+import splatlab.BuildMeter
+import splatlab.BuildProgress
+import android.os.SystemClock
 import splatlab.PhotoPick
 import java.io.File
 
@@ -39,9 +42,9 @@ internal class Reconstruction : ViewModel() {
         private set
     var status by mutableStateOf("")
         private set
-    var step by mutableIntStateOf(0)
+    var work by mutableStateOf(BuildProgress("",0.0,0,0))
         private set
-    var budget by mutableIntStateOf(0)
+    var started by mutableLongStateOf(0L)
         private set
     var finished by mutableIntStateOf(0)
         private set
@@ -64,38 +67,33 @@ internal class Reconstruction : ViewModel() {
         preview = null
         running = true
         cancelled = false
-        step = 0
-        budget = steps
+        started = SystemClock.elapsedRealtime()
+        work = BuildProgress("",0.0,0,0)
         status = "Getting your photos ready…"
         viewModelScope.launch {
             try {
                 val winner = withContext(Dispatchers.IO) {
                     check(models.isDirectory || models.mkdirs())
-                    val work = models.resolve(".working")
-                    if (work.exists()) check(work.deleteRecursively())
-                    val input = work.resolve("input")
-                    val output = work.resolve("output")
+                    val staging = models.resolve(".working")
+                    if (staging.exists()) check(staging.deleteRecursively())
+                    val input = staging.resolve("input")
+                    val output = staging.resolve("output")
                     try {
                         val selected = if (steps <= 8) {
                             check(output.mkdirs())
                             val source = readScan(scan)
                             val context = currentCoroutineContext()
                             val quality = BuildQuality.entries.first { it.passes == steps }
-                            val result = buildModel(source,output.resolve("best.ply"),quality,preview = { preview = it },cleanup = cleanup,pick = pick) { pass ->
+                            fun checkRunning() {
                                 context.ensureActive()
                                 if (cancelled) throw TrainingStopped()
-                                if (pass >= 0) step = pass
-                                status = when {
-                                    pass == -6 -> "Checking the model against other views…"
-                                    pass == -4 -> "Aligning views and balancing colors…"
-                                    pass == -3 -> "Matching details across photos…"
-                                    pass == -2 -> "Finding the object in each photo…"
-                                    pass < 0 -> "Matching details across photos…"
-                                    pass == steps -> "Finishing the model…"
-                                    pass == 0 -> "Building the shape…"
-                                    else -> "Refining colors…"
-                                }
                             }
+                            val meter = BuildMeter { update ->
+                                checkRunning()
+                                work = update.copy(fraction=update.fraction*.98)
+                            }
+                            val result = buildModel(source,output.resolve("best.ply"),quality,
+                                preview = { preview = it },cleanup = cleanup,pick = pick,meter = meter) { checkRunning() }
                             val info = JSONObject().put("engine","cpu").put("geometry",result.geometry).put("step",result.pass)
                                 .put("totalSteps",steps).put("splats",result.count)
                                 .put("loopCorrected",result.loopCorrected).put("cleanup",cleanup).put("silhouette",result.silhouette)
@@ -107,7 +105,7 @@ internal class Reconstruction : ViewModel() {
                             result.refinement?.let { r ->
                                 info.put("viewLinks",r.edges).put("revisits",r.loops).put("balanced",r.calibrated)
                                     .put("verifiedDepth",r.stereo).put("detailPixels",r.width)
-                                    .put("splits",r.split).put("pruned",r.pruned).put("detailPass",r.selected)
+                                    .put("textureSplits",r.textureSplits).put("splits",r.split).put("pruned",r.pruned).put("detailPass",r.selected)
                             }
                             result.stereo?.let { s ->
                                 val refined = result.refinement?.cameras.orEmpty()
@@ -135,7 +133,8 @@ internal class Reconstruction : ViewModel() {
                                             break
                                         }
                                         val progress = NativeTrainer.progress()
-                                        withContext(Dispatchers.Main) { step = progress }
+                                        val done = progress.coerceIn(work.done,steps)
+                                        work = BuildProgress("Training the model",.98*done/steps,done,steps)
                                         delay(350)
                                     }
                                 }
@@ -149,14 +148,18 @@ internal class Reconstruction : ViewModel() {
                         ensureActive()
                         if (cancelled || (steps > 8 && selected == 0)) return@withContext -1
                         check(selected in 0..steps)
+                        work = BuildProgress("Verifying the model",.98,0,0)
                         val meta = output.resolve("selection.json")
                         val choice = JSONObject(meta.readText())
                         check(choice.getInt("step") == selected && choice.getInt("totalSteps") == steps)
                         val best = output.resolve("best.ply")
                         val model = best.inputStream().use { SplatModel.read(it) }
                         check(model.count == choice.getInt("splats"))
+                        ensureActive()
+                        if (cancelled) return@withContext -1
+                        work = BuildProgress("Saving the model",.99,0,0)
                         // Publish the verified pair together. Failed reruns leave the old model intact.
-                        val stage = work.resolve("ready")
+                        val stage = staging.resolve("ready")
                         check(stage.mkdir())
                         check(meta.renameTo(stage.resolve(meta.name)))
                         check(best.renameTo(stage.resolve(best.name)))
@@ -169,11 +172,14 @@ internal class Reconstruction : ViewModel() {
                         Log.i("SplatLab","Selected $selected of $steps with ${model.count} splats")
                         selected
                     } finally {
-                        work.deleteRecursively()
+                        staging.deleteRecursively()
                     }
                 }
                 status = if (winner < 0) "Reconstruction cancelled" else ""
-                if (winner >= 0) finished++
+                if (winner >= 0) {
+                    work = BuildProgress("Model saved",1.0,0,0)
+                    finished++
+                }
             } catch (_: TrainingStopped) {
                 status = "Reconstruction cancelled"
             } catch (e: CancellationException) {
@@ -187,6 +193,35 @@ internal class Reconstruction : ViewModel() {
                 running = false
             }
         }
+    }
+}
+
+internal fun buildTime(seconds: Long) = "${seconds/60}:${(seconds%60).toString().padStart(2,'0')}"
+
+@Composable
+internal fun BuildStatus(trainer: Reconstruction) {
+    val progress = trainer.work
+    val stopping = trainer.status == "Stopping…"
+    val elapsed by produceState(0L,trainer.started) {
+        while (true) {
+            value = (SystemClock.elapsedRealtime()-trainer.started)/1000
+            delay(1000)
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(if (stopping) trainer.status else progress.stage.ifEmpty { trainer.status },
+                Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+            Text("${(100*progress.fraction).toInt()}%",color=labColors.primary)
+        }
+        LinearProgressIndicator(progress={ progress.fraction.toFloat() },modifier=Modifier.fillMaxWidth())
+        val count = if (progress.total > 1) "${progress.done} of ${progress.total} in this stage · " else ""
+        Text("${count}${buildTime(elapsed)} elapsed",style=MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            Text("Estimated progress · Keep SplatLab open",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+            TextButton(onClick=trainer::cancel,enabled=!stopping && progress.fraction < .99) { Text("Cancel") }
+        }
+        HorizontalDivider()
     }
 }
 
@@ -205,11 +240,7 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
     Text("3D model",style = MaterialTheme.typography.titleMedium)
     if (trainer.running) {
         BackHandler {}
-        Text(trainer.status)
-        if (trainer.step == 0 || trainer.step == trainer.budget) LinearProgressIndicator(Modifier.fillMaxWidth())
-        else LinearProgressIndicator(progress = { trainer.step.toFloat()/trainer.budget },modifier = Modifier.fillMaxWidth())
-        Text("Keep SplatLab open while your model is being built.")
-        OutlinedButton(onClick = trainer::cancel) { Text("Cancel") }
+        Text("Building from this scan…")
     } else {
         if (trainer.current == scan.name && trainer.status.isNotBlank()) Text(trainer.status)
         if (result != null) {
@@ -245,6 +276,8 @@ internal fun ReconstructionControls(scan: File, trainer: Reconstruction, hasDept
                 Text("Object cleanup · "+info.optInt("skipped")+" skipped"+if (info.optInt("aligned") > 0) " · "+info.optInt("aligned")+" aligned" else "",
                     style=MaterialTheme.typography.bodySmall)
             }
+            if (info.optInt("textureSplits") > 0) Text("Added ${info.optInt("textureSplits")} splats for surface detail.",
+                style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("textured")) Text("Detail from matching view",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("loopCorrected")) Text("Adjusted return drift",style=MaterialTheme.typography.bodySmall)
             if (info.optBoolean("adjusted")) Text("Refined geometry",style=MaterialTheme.typography.bodySmall)

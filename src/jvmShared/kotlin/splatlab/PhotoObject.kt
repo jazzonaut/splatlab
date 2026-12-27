@@ -314,7 +314,9 @@ private fun buildShell(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>,
 }
 
 internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<Int>, file: File,
-                            passes: Int, preview: ((SplatModel) -> Unit)?, progress: (Int) -> Unit): MobileResult? {
+                            passes: Int, preview: ((SplatModel) -> Unit)?, meter: BuildMeter?,
+                            baseEnd: Double, progress: (Int) -> Unit): MobileResult? {
+    meter?.begin("Finding the object",1,.04*baseEnd)
     val (shell,views,validation) = buildShell(source,pick,holdout,null,progress) ?: return null
     // Project the hull into each original camera to bound the depth search.
     // Unobserved regions cannot seed stereo or receive background colors.
@@ -347,12 +349,14 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
         }
         return s.copy(mm=mm,confidence=confidence)
     }
-    val stereo = DenseStereo(views.map { it.f },::prior) { progress(-3) }
+    meter?.begin("Aligning photos",views.size,.12*baseEnd)
+    val stereo = DenseStereo(views.map { it.f },::prior,meter) { progress(-3) }
     val snapshot = shell.snapshot()
     val spacing = snapshot.data[3].toDouble()/.76
     val points = shell.centers.toMutableList()
     val detailColors = mutableListOf<Int>()
     val occupied = mutableSetOf<Long>()
+    meter?.begin("Building object detail",views.size,.8*baseEnd)
     for (i in views.indices) {
         stereo.refine(i) { p,color,_ ->
             // Reject floating edge matches outside the multi-view foreground.
@@ -369,6 +373,7 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
                 detailColors.add(color)
             }
         }
+        meter?.advance()
     }
     val model = if (detailColors.isEmpty()) shell else {
         val radii = DoubleArray(points.size) { spacing*if (it < shell.centers.size) .76 else .50 }
@@ -409,11 +414,13 @@ internal fun fitPhotoObject(source: FrameSource, pick: PhotoPick?, holdout: Set<
     var winner = 0
     model.save(file)
     preview?.invoke(model.snapshot())
+    meter?.begin("Fitting object colors",passes*views.size,baseEnd)
     for (pass in 1..passes) {
         for ((i,view) in views.withIndex()) {
             progress(pass-1)
             val v = target(view).let { it.copy(frame=it.frame.copy(scanFromCameraGL=stereo.pose(i))) }
             model.accumulate(v.frame,v.target)
+            meter?.advance()
         }
         model.update()
         val error = score()
