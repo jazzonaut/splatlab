@@ -24,7 +24,8 @@ internal fun GuideButton(mode: splatlab.ScanMode? = null, beforeOpen: () -> Unit
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Section("Before you start","Use soft, even light. Avoid glare and moving shadows. Keep the subject still and leave room to move safely. Keep most of each view in the next photo.")
-                Section("In dim light","Take small steps and pause briefly after each one. Keep edges or patterns in view. If the count stops, check Options → Scan details for tracking, exposure and photo matches.")
+                Section("If no photos appear","Open Options → Scan details for the last photo check and the reasons photos were skipped. The camera retries automatically. If it keeps missing photos or reporting a timing error, save any photos you have and reopen the scanner.")
+                Section("In dim light","Take small steps and pause briefly after each one. Keep edges or patterns in view.")
                 Section("How to move",when (mode) {
                     null -> "Choose Full object to walk all the way around, Partial object for one side, Surface for flat areas, or Room to map the walls. Free lets you choose your own path."
                     splatlab.ScanMode.FULL -> "Walk around the object with the camera pointed at its center. The white dot shows your angle. Fill the gaps in the ring, then lift the phone to see the top."

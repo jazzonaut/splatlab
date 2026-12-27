@@ -6,6 +6,27 @@ import javax.imageio.ImageIO
 import kotlin.test.*
 
 class PhotoSelectorTest {
+    @Test fun neverCommitAReferenceThatCanOnlyMatchInOneRegion() {
+        val selector = PhotoSelector(ScanMode.ROOM)
+        val concentrated = sample(0,false)
+        // Four tiles, but all four belong to the same matching region.
+        for (i in concentrated.colors.indices) {
+            if (i%160 !in 38..57 || i/160 !in 30..43) concentrated.colors[i] = 0x777777
+        }
+        assertEquals(PhotoIssue.DETAIL,selector.evaluate(concentrated).issue)
+        assertNull(selector.evaluate(sample(0,false)).hint)
+        selector.commit()
+        assertEquals(PhotoIssue.DETAIL,selector.evaluate(concentrated).issue)
+        assertNull(selector.evaluate(sample(10,false)).hint)
+    }
+
+    @Test fun isolatedDimPixelsDoNotBecomeAnUnmatchableReference() {
+        val s = sample(0,false)
+        s.colors.fill(0x505050)
+        for (y in 10..90 step 20) for (x in 10..150 step 20) s.colors[y*160+x] = 0x595959
+        assertEquals(PhotoIssue.DETAIL,PhotoSelector(ScanMode.ROOM).evaluate(s).issue)
+    }
+
     // Independent sensor noise over a translated low-contrast mosaic.
     private fun dim(dx: Int, amplitude: Int, noise: Int, seed: Int, depth: Boolean = true,
                     brightness: Int = 42): Sample {

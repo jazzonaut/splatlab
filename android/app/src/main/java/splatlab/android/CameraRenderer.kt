@@ -8,6 +8,7 @@ import splatlab.Recording
 import splatlab.CameraMovement
 import splatlab.ExposureTiming
 import splatlab.PhotoIssue
+import splatlab.Sample
 import splatlab.cameraMovement
 import splatlab.keepObjects
 import splatlab.ScanGuide
@@ -35,7 +36,13 @@ internal fun trackingHint(reason: TrackingFailureReason, suggestTorch: Boolean) 
 
 internal data class CameraCue(val action: String, val detail: String = "", val interrupted: Boolean = false,
                              val warning: Boolean = false, val striped: Boolean = false, val stalled: Boolean = false,
-                             val movement: CameraMovement? = null)
+                             val movement: CameraMovement? = null, val problemTitle: String? = null)
+
+internal fun selectionHint(hasPhotos: Boolean, running: Boolean) = when {
+    hasPhotos -> "Bring the selected object back into view."
+    running -> "Pause, then tap the object again or undo the selection."
+    else -> "Tap the center of the object again or undo the selection."
+}
 
 internal class CameraRenderer(
     val session: Session, private val depthMode: Config.DepthMode, val recording: Recording,
@@ -53,7 +60,25 @@ internal class CameraRenderer(
     private var stats = coverage.stats(0)
     private var dots: CoverageRenderer? = null
     @Volatile var showCoverage = false
-    private fun status(text: String) = report(CameraCue(text,interrupted=true),stats,guide.progress)
+    private fun send(cue: CameraCue) {
+        val detail = buildString {
+            append(cue.detail)
+            if (photos != null) {
+                val actual = recording.frames.lastOrNull()?.photoSize
+                if (actual == null) append(" · Requested $cameraSize")
+                else append(" · Photos ${actual.joinToString("×")}")
+            }
+            if (timing.slow) append(" · Slow exposure (${timing.exposureNs/1_000_000} ms)")
+            if (capture.lastResult.isNotEmpty()) append("\nLast photo check · ${capture.lastResult}")
+            if (recording.captureChecks.isNotEmpty()) {
+                append("\n\nCapture checks")
+                for ((key,count) in recording.captureChecks) append("\n${checkLabel(key)} · $count")
+            }
+        }
+        report(cue.copy(detail=detail.trim()),stats,guide.progress)
+    }
+
+    private fun status(text: String) = send(CameraCue(text,text,interrupted=true))
     @Volatile var previewSink: ((List<splatlab.Sample>) -> Unit)? = null
     private var sent = 0
     private var previousSink: ((List<splatlab.Sample>) -> Unit)? = null
@@ -78,16 +103,33 @@ internal class CameraRenderer(
         private set
     private val quality = splatlab.CaptureQuality()
     private val selector = splatlab.PhotoSelector(guide.mode)
-    private var lastAttempt = 0L
-    private var rejection: String? = null
-    private var recoverView = false
-    private var needsMotion = false
-    private var assessment = ""
-    private var lastCheck = 0L
-    private var lastPhoto = 0L
+    private val capture = CaptureProgress()
+    private val clock = FrameClock()
     private var exposureCheck = 0L
     private val timing = ExposureTiming(objectMode)
     private val selection = splatlab.SelectionMask()
+
+    private fun selectPhoto(sample: Sample, early: Boolean): PhotoAttempt {
+        val candidate = sample.keepObjects(picker.boxes) ?: return PhotoAttempt.Skipped("selectionMiss",
+            selectionHint(recording.frames.isNotEmpty(),running))
+        val decision = selector.evaluate(candidate,early)
+        val assessment = (decision.overlap?.let {
+            " · Estimated overlap $it% · ${decision.matches}/${decision.probes} patches matched"
+        } ?: if (decision.issue == PhotoIssue.DETAIL) " · ${decision.probes} usable patches" else "") +
+            if (decision.recovered) " · Matched after noise reduction" else ""
+        val hint = when {
+            decision.waitForMotion -> "View barely changed. Take a small step sideways."
+            decision.retrace -> "Too few details match. Move back toward the last photo and pause."
+            decision.issue == PhotoIssue.DARK && suggestTorch -> "Photo is too dark. Try the torch or add light."
+            decision.issue != null -> decision.hint
+            !recording.simulated && candidate.frame.objectCrop -> quality.check(candidate)
+            else -> null
+        } ?: return PhotoAttempt.Taken(candidate,assessment)
+        val key = decision.issue?.key ?: if (decision.waitForMotion) "waitingForMovement" else "selectionQuality"
+        return PhotoAttempt.Skipped(key,hint,hint+assessment,
+            recoverView=decision.insufficientOverlap || decision.retrace,
+            needsMotion=decision.waitForMotion || decision.issue == PhotoIssue.MOTION)
+    }
 
     private fun updateExposure(frame: Frame) {
         if (recording.simulated || frame.timestamp-exposureCheck < 500_000_000L) return
@@ -118,6 +160,9 @@ internal class CameraRenderer(
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        clock.reset()
+        capture.reset()
+        timing.reset()
         uploaded = null
         program = glCreateProgram()
         glAttachShader(program,shader(GL_VERTEX_SHADER,"""
@@ -260,7 +305,6 @@ internal class CameraRenderer(
         try {
             val angle = rotation()
             if (angle != orientation) {
-                lastCheck = 0L
                 session.setDisplayGeometry(angle,width,height)
                 orientation = angle
             }
@@ -276,16 +320,41 @@ internal class CameraRenderer(
                 sink(List(sent,recording::read))
             }
             val frame = session.update()
-            if (frame.timestamp == 0L) return
-            val frequent = picker.active || objectMode && stats.frames > 0 && showGaps || running && timing.slow
-            val tick = frame.timestamp-lastCheck >= (if (frequent) 50_000_000L else 150_000_000L)
-            if (!tick) {
-                draw(frame,rendered)
-                return
+            val frequent = picker.active || objectMode && stats.frames > 0 && showGaps ||
+                running && (timing.slow || capture.skipped?.retryNextFrame == true)
+            when (clock.tick(frame.timestamp,android.os.SystemClock.elapsedRealtime(),frequent)) {
+                FrameClock.Tick.CHECK -> Unit
+                FrameClock.Tick.PREVIEW -> {
+                    if (frame.timestamp != 0L) draw(frame,rendered)
+                    return
+                }
+                FrameClock.Tick.STALLED -> {
+                    capture.reset()
+                    timing.reset()
+                    rendered = null
+                    if (frame.timestamp != 0L) draw(frame,null)
+                    recording.countCheck("cameraStalled")
+                    send(CameraCue(if (stats.frames > 0) "Save your photos and reopen the scanner."
+                        else "Reopen the scanner if the preview stays frozen.",
+                        "No new camera timestamp for 3 seconds.",interrupted=true,problemTitle="Camera stalled"))
+                    return
+                }
             }
-            lastCheck = frame.timestamp
             updateExposure(frame)
             val camera = frame.camera
+            // A stopped anchor cannot recover. Only replace it when no
+            // stored pose or selected box depends on its coordinates.
+            if (anchor?.trackingState == TrackingState.STOPPED && recording.frames.isEmpty() && picker.boxes.isEmpty()) {
+                anchor?.detach()
+                anchor = null
+            }
+            if (camera.trackingState == TrackingState.STOPPED || anchor?.trackingState == TrackingState.STOPPED) {
+                recording.countCheck("trackingStopped")
+                failed = true
+                send(CameraCue(if (stats.frames > 0) "Save your photos and start a new scan." else "Reopen the scanner.",
+                    "The camera or scan anchor stopped tracking.",interrupted=true,problemTitle="Tracking ended"))
+                return
+            }
             if (camera.trackingState != TrackingState.TRACKING ||
                 anchor?.trackingState?.let { it != TrackingState.TRACKING } == true) {
                 if (picker.active) picker.lost()
@@ -294,16 +363,17 @@ internal class CameraRenderer(
                 if (running) recording.countCheck("trackingLost")
                 if (running && !lost && recording.frames.isNotEmpty()) recording.gaps++
                 lost = true
-                lastPhoto = frame.timestamp
+                capture.reset()
                 val reason = camera.trackingFailureReason
                 timing.reset()
-                assessment = ""
                 val detail = when {
                     camera.trackingState == TrackingState.TRACKING -> "Waiting for the scan anchor."
                     reason == TrackingFailureReason.NONE -> "Waiting for camera tracking."
                     else -> "Camera tracking paused · ${reason.name.lowercase().replace('_',' ')}"
                 }
-                report(CameraCue(trackingHint(reason,suggestTorch),detail,interrupted=true),stats,guide.progress)
+                val hint = if (camera.trackingState == TrackingState.TRACKING)
+                    "Return to the area where you started scanning." else trackingHint(reason,suggestTorch)
+                send(CameraCue(hint,detail,interrupted=true))
                 return
             }
             lost = false
@@ -313,11 +383,11 @@ internal class CameraRenderer(
                 val measured = if (depth) readDepth(frame,depthMode == Config.DepthMode.AUTOMATIC,picker.active || objectMode) else null
                 rendered = measured ?: trackingDepth(frame)
             }
-            var missed = false
-            if (!running) rejection = null
+            if (!running) capture.reset()
             striped = false
             var accepted = false
             var steadying = false
+            var encoding = false
             var movement: CameraMovement? = null
             if (isRoom || picker.active || objectMode && stats.frames > 0 || recording.simulated || (running && !recording.full)) {
                 val origin = anchor ?: session.createAnchor(if (isRoom) Pose.makeTranslation(camera.pose.translation) else camera.pose).also { anchor = it }
@@ -346,53 +416,31 @@ internal class CameraRenderer(
                 val eligible = normal || (previous != null &&
                     guide.canBridge(previous.scanFromCameraGL,pose,view))
                 val ready = eligible && recording.accepts(frame.timestamp,pose,allowEarly=true)
-                val attempt = running && ready && !picker.blocked && photos?.ready != false &&
-                    frame.timestamp-lastAttempt >= 120_000_000L
+                encoding = running && ready && photos?.ready == false
+                val attempt = running && capture.ready(frame.timestamp,ready && !picker.blocked && !encoding)
                 steadying = timing.defer(frame.timestamp,pose,attempt)
-                if (!ready || frame.timestamp-lastAttempt > 700_000_000L) rejection = null
                 if (running && !recording.full) when {
+                    photos?.storageFull == true -> recording.countCheck("storageFull")
+                    guide.mode == ScanMode.FULL && !view.levelEnough -> recording.countCheck("waitingForTilt")
+                    previous != null && frame.timestamp-previous.timestampNs.toLong() < 200_000_000L ->
+                        recording.countCheck("captureInterval")
                     !ready -> recording.countCheck("waitingForMovement")
                     picker.blocked -> recording.countCheck("selectionBlocked")
-                    photos?.ready == false -> recording.countCheck("encoderBusy")
+                    encoding -> recording.countCheck("encoderBusy")
                     steadying -> recording.countCheck("waitingForStability")
                 }
                 if (attempt && !steadying) {
-                    lastAttempt = frame.timestamp
                     val early = !normal || previous != null && frame.timestamp-previous.timestampNs.toLong() < 400_000_000L
-                    var checked = false
-                    var reason = "cameraUnavailable"
-                    val selected = captureSample(frame,pose,recording.frames.size+1,rendered,
+                    val result = captureSample(frame,pose,recording.frames.size+1,rendered,
                         if (picker.boxes.isEmpty()) null else selection.kept,
-                        room = isRoom, objectMode = objectMode,
-                        photos = photos) { capture ->
-                        rejection = null
-                        recoverView = false
-                        needsMotion = false
-                        reason = "selectionMiss"
-                        val candidate = capture.keepObjects(picker.boxes) ?: return@captureSample null
-                        checked = true
-                        val decision = selector.evaluate(candidate,early)
-                        assessment = (decision.overlap?.let {
-                            " · Estimated overlap $it% · ${decision.matches}/${decision.probes} patches matched"
-                        } ?: "") + if (decision.recovered) " · Matched after noise reduction" else ""
-                        reason = decision.issue?.key ?: if (decision.waitForMotion) "waitingForMovement" else "selectionQuality"
-                        if (decision.waitForMotion) return@captureSample null
-                        recoverView = decision.insufficientOverlap || decision.retrace
-                        needsMotion = decision.issue == PhotoIssue.MOTION
-                        rejection = if (decision.retrace) "Too few details match. Move back toward the last photo and pause."
-                            else decision.hint
-                        if (rejection == null && !recording.simulated && candidate.frame.objectCrop)
-                            rejection = quality.check(candidate)
-                        rejection?.let { assessment += " · $it" }
-                        candidate.takeIf { rejection == null }
-                    }
-                    recording.countCheck(if (selected == null) reason else "saved")
-                    missed = !checked && picker.boxes.isNotEmpty()
-                    if (selected != null) {
+                        room = isRoom, objectMode = objectMode, photos = photos) { selectPhoto(it,early) }
+                    capture.record(frame.timestamp,result)
+                    recording.countCheck(capture.skipped?.key ?: "saved")
+                    if (result is PhotoAttempt.Taken) {
+                        val selected = result.sample
                         recording.append(selected)
                         selector.commit()
                         accepted = true
-                        lastPhoto = frame.timestamp
                         guide.captured(view)
                         guide.mapRoom(pose,selected)
                         coverage.add(selected)
@@ -403,7 +451,7 @@ internal class CameraRenderer(
                     val display = origin.pose.inverse().compose(camera.displayOrientedPose)
                     val screen = ScanPose(display.rotationQuaternion.map { it.toDouble() },pose.tMeters)
                     movement = cameraMovement(guide.mode,recording.frames,screen,guide.progress,view,
-                        recoverView && rejection != null)
+                        capture.skipped?.recoverView == true)
                 }
                 val raw = rendered
                 if (gaps != null && stats.frames > 0 && raw != null && !raw.features &&
@@ -414,30 +462,32 @@ internal class CameraRenderer(
                 }
             }
             draw(frame,rendered)
-            if (!running) lastPhoto = frame.timestamp
-            val stalled = running && stats.frames > 0 && !recording.full && frame.timestamp-lastPhoto > 3_000_000_000L
+            val stalled = running && !recording.full && capture.stalled(frame.timestamp)
             val turning = running && isRoom && stats.frames >= 4 && stats.spanCm < 12
-            val blocked = photos?.storageFull == true || missed ||
-                picker.active && (rendered == null || selection.count == 0)
-            if (blocked || rejection != null && !recoverView && !needsMotion) movement = null
+            val skipped = capture.skipped
+            val missed = picker.active && (rendered == null || selection.count == 0)
+            val storageBlocked = photos?.storageFull == true
+            val tilt = running && guide.mode == ScanMode.FULL && !view.levelEnough && !missed && !storageBlocked
+            if (tilt) movement = view.levelCorrection()
+            else if (storageBlocked || missed || skipped != null && !skipped.recoverView && !skipped.needsMotion)
+                movement = null
             val problem = when {
-                photos?.storageFull == true -> "Free up space, then save your scan."
-                rejection != null && (!needsMotion || movement == null) -> rejection
-                missed || picker.active && (rendered == null || selection.count == 0) ->
-                    if (recording.frames.isEmpty()) "Tap the center of the object again." else "Bring the object back into view."
+                storageBlocked -> "Free up space, then save your scan."
+                skipped != null && (!skipped.needsMotion || movement == null) -> skipped.hint
+                encoding -> "Waiting for the previous photo to finish saving."
+                missed -> selectionHint(recording.frames.isNotEmpty(),running)
+                tilt -> guide.hint(stats,view,false)
                 picker.active && picker.distanceCm in 1..29 -> "Step back so the whole object fits."
                 turning ->
                     "Take a step sideways. Keep the same wall in view."
                 steadying -> "Pause briefly to keep the photo sharp."
                 movement != null -> null
-                timing.slow && (stalled || stats.frames == 0) && suggestTorch -> "Try the torch and pause between steps."
-                timing.slow && (stalled || stats.frames == 0) -> "Move slowly and pause between steps."
                 stalled && guide.mode == ScanMode.FULL && guide.progress.directions < splatlab.SECTORS && view.levelEnough ->
                     "Try a new angle. Walk toward a gap in the ring."
-                stalled && guide.mode != ScanMode.FULL -> "Step sideways to take another photo."
+                stalled && guide.mode != ScanMode.FULL && guide.mode != ScanMode.ROOM -> "Step sideways to take another photo."
                 else -> null
             }
-            if (problem != null && !turning && movement?.returning != true) movement = null
+            if (problem != null && !turning && !tilt && movement?.returning != true) movement = null
             val hint = problem ?: when {
                 movement != null && guide.mode == ScanMode.SURFACE -> "Keep the phone parallel to the surface."
                 movement != null && guide.mode == ScanMode.PARTIAL -> "Keep the object centered as you move around it."
@@ -456,20 +506,15 @@ internal class CameraRenderer(
                 rendered?.automatic == true -> "Automatic depth"
                 else -> "Raw depth"
             }
-            val actual = recording.frames.lastOrNull()?.photoSize
-            val photoLabel = when {
-                photos == null -> ""
-                actual == null -> " · Requested $cameraSize"
-                else -> " · Photos ${actual.joinToString("×")}"
-            }
-            val exposure = if (timing.slow) " · Slow exposure (${timing.exposureNs/1_000_000} ms)" else ""
-            report(CameraCue(hint,source+photoLabel+exposure+assessment,interrupted=photos?.storageFull == true,
-                warning=problem != null || stalled,striped=striped,stalled=stalled,movement=movement),stats,guide.progress)
+            send(CameraCue(hint,source,interrupted=storageBlocked,
+                warning=problem != null || stalled,striped=striped,stalled=stalled,movement=movement,
+                problemTitle=if (storageBlocked) "Storage unavailable" else null))
         } catch (e: Exception) {
             android.util.Log.e("SplatLab","Camera capture stopped",e)
             recording.countCheck("cameraError")
             failed = true
-            status(if (stats.frames > 0) "Camera stopped. Save the photos you have." else "Camera stopped. Reopen the scan to try again.")
+            send(CameraCue(if (stats.frames > 0) "Save the photos you have." else "Reopen the scan to try again.",
+                "Camera stopped · ${e.javaClass.simpleName}",interrupted=true,problemTitle="Camera stopped"))
         }
     }
 }

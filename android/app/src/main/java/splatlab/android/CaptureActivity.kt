@@ -32,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.CameraConfig
 import com.google.ar.core.CameraConfigFilter
@@ -82,6 +83,7 @@ class CaptureActivity : ComponentActivity() {
     }
 
     private var saving by mutableStateOf(false)
+    private var saveFailure by mutableStateOf<String?>(null)
     private val previewChoice by lazy { mutableStateOf(objectMode) }
     private var showPreview get() = previewChoice.value
         set(value) { previewChoice.value = value }
@@ -92,7 +94,7 @@ class CaptureActivity : ComponentActivity() {
     private var stats by mutableStateOf(CoverageStats(0,0,0,0,0))
     private var overlay by mutableIntStateOf(0)
     private var discard by mutableStateOf(false)
-    private var resumed = false
+    private var resumed by mutableStateOf(false)
     private var autoFocus by mutableStateOf(false)
     private var torch by mutableStateOf(false)
     private var hasTorch by mutableStateOf(false)
@@ -284,7 +286,7 @@ class CaptureActivity : ComponentActivity() {
                         ScanCoach(mode,stats.frames,progress,cue,running,saving,selection.count > 0,
                             running && currentDraft?.latestMatched == false)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                            if (!captureEnded) Button(enabled = preview != null && !saving && (running || selection.warning == null),
+                            if (!captureEnded) Button(enabled = resumed && !saving && (running || selection.warning == null),
                                 onClick = { setRecording(!running) },modifier=Modifier.weight(1f).heightIn(min=50.dp)) {
                                 Text(when { running -> "Pause"; hasFrames -> "Resume"; else -> "Start scanning" })
                             }
@@ -306,8 +308,15 @@ class CaptureActivity : ComponentActivity() {
                     if (earlySave) AlertDialog(onDismissRequest={ earlySave=false },
                         title={ Text("Save without a 3D model?") },
                         text={ Text("A 3D model needs at least four photos from different positions. You can still save these photos.") },
-                        confirmButton={ TextButton({ earlySave=false; setRecording(true) },enabled=!captureEnded) { Text("Resume scan") } },
+                        confirmButton={ TextButton({ earlySave=false; setRecording(true) },enabled=resumed && !captureEnded) { Text("Resume scan") } },
                         dismissButton={ TextButton({ earlySave=false; save() }) { Text("Save anyway") } })
+                    saveFailure?.let { message ->
+                        AlertDialog(onDismissRequest={ saveFailure=null },
+                            title={ Text("Scan wasn’t saved") },
+                            text={ Text(message) },
+                            confirmButton={ TextButton({ saveFailure=null; save() }) { Text("Retry save") } },
+                            dismissButton={ TextButton({ saveFailure=null }) { Text("Close") } })
+                    }
                     if (details) AlertDialog(onDismissRequest={ details=false },
                         title={ Text("Scan details") },
                         text={
@@ -396,8 +405,13 @@ class CaptureActivity : ComponentActivity() {
             }
             startPreview()
         } catch (e: Exception) {
-            status = CameraCue("Camera unavailable. Go back and try again.",e.javaClass.simpleName,interrupted=true)
+            cameraUnavailable(e)
         }
+    }
+
+    private fun cameraUnavailable(e: Exception) {
+        status = CameraCue(if (hasFrames) "Save the photos you have." else "Go back and try again.",
+            e.javaClass.simpleName,interrupted=true,problemTitle="Camera unavailable")
     }
 
     private fun startPreview() {
@@ -436,26 +450,39 @@ class CaptureActivity : ComponentActivity() {
     }
 
     private fun save() {
-        stopPreview()
-        if (recording.frames.isEmpty()) {
-            status = CameraCue("Take a photo first.",warning=true)
-            startPreview()
-            return
-        }
+        if (saving || !hasFrames) return
+        setRecording(false)
         saving = true
+        // Let any in-flight capture finish without interrupting tracking.
+        // The GL thread owns the recording until the surface is paused.
+        val snapshot = CompletableDeferred<Recording>()
+        if (resumed) checkNotNull(preview).queueEvent { snapshot.complete(recording.snapshot()) }
+        else snapshot.complete(recording.snapshot())
         saveJob = lifecycleScope.launch {
+            val scan = snapshot.await()
             val result = withContext(Dispatchers.IO) {
-                val prefix = if (recording.simulated) "sim-" else ""
-                runCatching { saveRecording(filesDir.resolve("scans"),prefix+System.currentTimeMillis(),recording) }
+                val prefix = if (scan.simulated) "sim-" else ""
+                runCatching { saveRecording(filesDir.resolve("scans"),prefix+System.currentTimeMillis(),scan) }
             }
             if (result.isSuccess) {
-                val message = if (recording.frames.size < 4) "Photos saved to your library."
+                val message = if (scan.frames.size < 4) "Photos saved to your library."
                     else "Scan saved. Open it in your library to build a 3D model."
                 android.widget.Toast.makeText(this@CaptureActivity,message,android.widget.Toast.LENGTH_LONG).show()
                 finish()
             } else {
                 saving = false
-                status = CameraCue("Free up space and try saving again.",warning=true)
+                val failure = result.exceptionOrNull()!!
+                android.util.Log.e("SplatLab","Saving scan failed",failure)
+                val cause = when (failure) {
+                    is java.io.FileNotFoundException -> "A file needed to save the scan could not be opened."
+                    is java.io.IOException -> "Couldn’t read or write the scan. Check available storage."
+                    else -> "Try saving again."
+                }
+                saveFailure = "Keep this scan open. $cause (${failure.javaClass.simpleName})"
+                // The user may have backgrounded and returned while saving.
+                if (!resumed && !captureEnded && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    try { startPreview() } catch (e: Exception) { cameraUnavailable(e) }
+                }
             }
         }
     }

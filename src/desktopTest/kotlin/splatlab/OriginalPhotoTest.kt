@@ -8,6 +8,24 @@ import javax.imageio.ImageIO
 import kotlin.test.*
 
 class OriginalPhotoTest {
+    @Test fun saveSnapshotIsIndependentOfLaterCaptureAndReusesOriginals() {
+        val source = orbitRecording()
+        val live = Recording("Room",true)
+        val first = source.read(0).copy(originalJpeg={ byteArrayOf(1,2) })
+        live.append(first)
+        live.countCheck("saved")
+        live.gaps = 1
+        val snapshot = live.snapshot()
+        live.append(source.read(1))
+        live.gaps++
+        live.countCheck("saved")
+        assertTrue(snapshot.isRoom && snapshot.simulated)
+        assertEquals(1,snapshot.frames.size)
+        assertSame(first,snapshot.read(0))
+        assertEquals(1,snapshot.gaps)
+        assertEquals(mapOf("saved" to 1),snapshot.captureChecks)
+    }
+
     @Test fun allModesKeepOriginalsWithDepthTrackingOnlyAndRgbOnly() {
         val root = Files.createTempDirectory("photo-archive").toFile()
         try {
@@ -54,6 +72,23 @@ class OriginalPhotoTest {
                 assertEquals(listOf(960,720),detailed.frame.imageSize)
                 assertTrue(detailed.mm.isEmpty())
             }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun completingASaveDoesNotOverwriteANewlyCreatedDestination() {
+        val root = Files.createTempDirectory("scan-collision").toFile()
+        try {
+            val scan = Recording("Room")
+            scan.append(orbitRecording().read(0))
+            val destination = root.resolve("room")
+            assertFailsWith<java.nio.file.FileAlreadyExistsException> {
+                writeCapture(root,"room",scan,scan.mode,0) { file,_ ->
+                    file.writeBytes(byteArrayOf(1))
+                    assertTrue(destination.mkdir())
+                }
+            }
+            assertTrue(destination.listFiles()!!.isEmpty())
+            assertFalse(root.resolve(".room.tmp").exists())
         } finally { root.deleteRecursively() }
     }
 

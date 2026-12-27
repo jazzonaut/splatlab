@@ -4,6 +4,8 @@ import java.io.File
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.FileSystemException
+import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.encodeToString
@@ -29,6 +31,15 @@ class Recording(val mode: String, val simulated: Boolean = false) : FrameSource 
     internal val captureChecks = mutableMapOf<String,Int>()
     internal fun countCheck(reason: String) {
         captureChecks[reason] = (captureChecks[reason] ?: 0)+1
+    }
+
+    // Called on the producer thread after capture pauses. Accepted samples
+    // are immutable, so the writer only needs its own lists and counters.
+    internal fun snapshot(): Recording = Recording(mode,simulated).also { copy ->
+        copy.samples.addAll(samples)
+        copy.frames.addAll(frames)
+        copy.gaps = gaps
+        copy.captureChecks.putAll(captureChecks)
     }
 
     // Do not connect a lost or implausibly fast room pose to the last wall.
@@ -79,7 +90,17 @@ fun writeCapture(root: File, id: String, source: FrameSource, mode: String, gaps
     check(stage.mkdirs())
     try {
         writeCaptureContents(stage,id,source,mode,gaps,encode)
-        check(stage.renameTo(folder)) { "Could not finalize scan" }
+        // A temporary file lock can prevent renaming the completed folder.
+        // Retry only the move, without replacing an existing scan.
+        for (attempt in 0..3) {
+            try {
+                Files.move(stage.toPath(),folder.toPath())
+                break
+            } catch (e: FileSystemException) {
+                if (attempt == 3 || folder.exists() || !stage.isDirectory) throw e
+                Thread.sleep(25L shl attempt)
+            }
+        }
     } finally {
         if (stage.exists()) stage.deleteRecursively()
     }

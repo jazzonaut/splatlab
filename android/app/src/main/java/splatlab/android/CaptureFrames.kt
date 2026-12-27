@@ -5,7 +5,11 @@ import java.io.File
 import java.util.concurrent.CompletableFuture
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame as ArFrame
+import com.google.ar.core.ImageMetadata
+import com.google.ar.core.exceptions.DeadlineExceededException
+import com.google.ar.core.exceptions.MetadataNotFoundException
 import com.google.ar.core.exceptions.NotYetAvailableException
+import com.google.ar.core.exceptions.ResourceExhaustedException
 import splatlab.*
 import kotlin.math.roundToInt
 
@@ -94,13 +98,6 @@ internal fun trackingDepth(frame: ArFrame): Raw? = try {
     }
 } catch (_: NotYetAvailableException) { null }
 
-// The image belongs to this ARCore Frame. Its exposure timestamp can be
-// offset from the Android camera metadata (5 ms on the virtual scene).
-// ARCore's pose timestamp can use a different clock altogether.
-internal fun matchesCameraImage(imageNs: Long, cameraNs: Long, frameNs: Long): Boolean =
-    imageNs > 0 && (imageNs == frameNs ||
-        (cameraNs > 0 && kotlin.math.abs(imageNs - cameraNs) <= 10_000_000L))
-
 // At most one full camera buffer is being encoded per recording. A busy
 // encoder defers the next capture, so accepted RGB and depth stay paired.
 internal class CapturePhotos(cache: File) {
@@ -156,14 +153,37 @@ private fun encodeCamera(width: Int,height: Int,nv21: ByteArray,out: java.io.Out
     check(photo.compressToJpeg(android.graphics.Rect(0,0,width,height),94,out))
 }
 
+private fun ArFrame.sensorTiming(): SensorTiming {
+    val metadata = try {
+        imageMetadata
+    } catch (_: NotYetAvailableException) {
+        return SensorTiming()
+    } catch (_: ResourceExhaustedException) {
+        return SensorTiming()
+    }
+    fun read(key: Int) = try { metadata.getLong(key) } catch (_: MetadataNotFoundException) { 0L }
+    return SensorTiming(read(ImageMetadata.SENSOR_TIMESTAMP),read(ImageMetadata.SENSOR_EXPOSURE_TIME))
+}
+
 // ARCore raw depth is in texture coordinates. Sample the CPU image through
 // ARCore's crop mapping, never by stretching the entire YUV image.
 internal fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selection: BooleanArray?,
                            objectMode: Boolean, room: Boolean, photos: CapturePhotos?,
-                           accept: (Sample) -> Sample?): Sample? = try {
-    frame.acquireCameraImage().use { image ->
-        if (selection != null && raw == null) return null
-        if (!matchesCameraImage(image.timestamp, frame.androidCameraTimestamp, frame.timestamp)) return null
+                           accept: (Sample) -> PhotoAttempt): PhotoAttempt {
+    if (selection != null && raw == null)
+        return PhotoAttempt.Skipped("selectionDepthMissing","No depth for the selection. Move sideways slowly.")
+    val acquired = try {
+        frame.acquireCameraImage()
+    } catch (_: NotYetAvailableException) {
+        return PhotoAttempt.Skipped("cameraUnavailable","Camera hasn’t delivered a photo yet. Retrying…",retryNextFrame=true)
+    } catch (_: DeadlineExceededException) {
+        return PhotoAttempt.Skipped("frameExpired","Camera frame expired. Retrying…",retryNextFrame=true)
+    } catch (_: ResourceExhaustedException) {
+        return PhotoAttempt.Skipped("cameraBusy","Camera buffers are busy. Retrying…",retryNextFrame=true)
+    }
+    return acquired.use { image ->
+        checkCameraImage(image.timestamp,frame.androidCameraTimestamp,frame.timestamp,frame::sensorTiming)
+            ?.let { return it }
         val camera = frame.camera
         val k = camera.textureIntrinsics
         val (tw,th) = k.imageDimensions
@@ -239,7 +259,10 @@ internal fun captureSample(frame: ArFrame, pose: Pose, id: Int, raw: Raw?, selec
         val record = Frame(id,0,frame.timestamp.toString(),calibration,"TRACKING",
             "capture/rgb/$name.png",size,lens,pose,depth,fullColor=photos != null,photoUv=photoUv,
             photoSize=if (photos != null) listOf(image.width,image.height) else emptyList())
-        val selected = accept(Sample(record,colors,mm,quality)) ?: return null
-        selected.copy(originalJpeg=photos?.save(id,image.width,image.height,y,u,v))
+        when (val result = accept(Sample(record,colors,mm,quality))) {
+            is PhotoAttempt.Skipped -> result
+            is PhotoAttempt.Taken -> result.copy(sample=result.sample.copy(
+                originalJpeg=photos?.save(id,image.width,image.height,y,u,v)))
+        }
     }
-} catch (_: NotYetAvailableException) { null }
+}

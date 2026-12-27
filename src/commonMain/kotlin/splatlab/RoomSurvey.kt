@@ -6,7 +6,7 @@ internal const val ROOM_FRAMES = 128
 internal const val ROOM_SECTORS = 12
 internal data class MapPoint(val x: Double, val z: Double)
 internal data class RoomCell(val point: MapPoint, val repeated: Boolean)
-internal enum class RoomStage { LIMIT, START, EMPTY, STATIONARY, WALLS, DISTANCE, UPPER, LOWER, RETURN, DONE }
+internal enum class RoomStage { LIMIT, START, STATIONARY, WALLS, DISTANCE, UPPER, LOWER, RETURN, DONE }
 internal data class RoomMap(val path: List<MapPoint>, val surfaces: List<RoomCell>,
                             val camera: MapPoint, val heading: Double, val sectors: Int,
                             val upper: Int, val lower: Int) {
@@ -15,7 +15,7 @@ internal data class RoomMap(val path: List<MapPoint>, val surfaces: List<RoomCel
     fun stage(): RoomStage = when {
         path.size >= ROOM_FRAMES -> RoomStage.LIMIT
         path.size < 4 -> RoomStage.START
-        surfaces.isEmpty() -> RoomStage.EMPTY
+        // Saved camera poses and directions are available even without depth.
         path.size >= 6 && path.none { hypot(it.x-path.first().x,it.z-path.first().z) > .3 } -> RoomStage.STATIONARY
         directions < ROOM_SECTORS -> RoomStage.WALLS
         path.none { hypot(it.x-path.first().x,it.z-path.first().z) > .7 } -> RoomStage.DISTANCE
@@ -27,7 +27,6 @@ internal data class RoomMap(val path: List<MapPoint>, val surfaces: List<RoomCel
     fun hint(): String = when (stage()) {
         RoomStage.LIMIT -> "Save your room scan."
         RoomStage.START -> "Walk slowly along a wall."
-        RoomStage.EMPTY -> "Move sideways past a doorway or furniture."
         RoomStage.STATIONARY -> "Walk sideways along the wall as you turn."
         RoomStage.WALLS -> "Walk toward a new wall and keep it in view."
         RoomStage.DISTANCE -> "Move along the walls for more viewpoints"

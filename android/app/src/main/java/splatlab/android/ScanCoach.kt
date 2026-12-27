@@ -28,8 +28,10 @@ internal fun guidance(mode: ScanMode, count: Int, progress: GuideProgress, cue: 
     val full = count >= mode.frameLimit
     val state = when {
         saving -> "Saving"
+        cue.problemTitle != null -> cue.problemTitle
         full -> "Photo limit reached"
         cue.interrupted -> if (count == 0) "Getting ready" else "Waiting for camera"
+        running && cue.stalled && count == 0 -> "No photos yet"
         running && cue.stalled -> "No new photos"
         running -> "Scanning"
         cue.warning -> "Check the camera"
@@ -38,6 +40,7 @@ internal fun guidance(mode: ScanMode, count: Int, progress: GuideProgress, cue: 
     }
     val action = when {
         saving -> "Keeping your photos on this device…"
+        cue.problemTitle != null -> cue.action
         full -> "Save your scan to build the model."
         cue.interrupted || cue.warning -> cue.action
         !running && count in 1..3 -> "Resume and move a little to the side."
@@ -53,8 +56,10 @@ internal fun guidance(mode: ScanMode, count: Int, progress: GuideProgress, cue: 
     }
     val caption = when {
         saving -> "Keep SplatLab open."
+        cue.problemTitle != null -> "See Options → Scan details."
         full -> "You can make the model from the saved scan."
         cue.interrupted -> if (running) "No new photos until the camera is ready." else mode.title
+        running && cue.stalled && count == 0 -> "See Options → Scan details for capture checks."
         count == 0 -> if (running) "Photos are taken automatically." else "The camera takes photos automatically as you move."
         count < 4 -> if (count == 3) "1 more photo to try a 3D model" else "${4-count} more photos to try a 3D model"
         mode == ScanMode.FULL -> "${progress.directions} of $SECTORS angles around the object"

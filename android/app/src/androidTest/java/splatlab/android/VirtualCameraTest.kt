@@ -56,8 +56,10 @@ class VirtualCameraTest {
                 while (recording.frames.isEmpty() && android.os.SystemClock.elapsedRealtime() < until) {
                     val frame = session.update()
                     if (frame.timestamp == 0L) continue
-                    val sample = captureSample(frame,pose,1,null,null,
-                        mode == ScanMode.FULL || mode == ScanMode.PARTIAL,mode == ScanMode.ROOM,photos) { it } ?: continue
+                    val result = captureSample(frame,pose,1,null,null,
+                        mode == ScanMode.FULL || mode == ScanMode.PARTIAL,mode == ScanMode.ROOM,photos) { PhotoAttempt.Taken(it) }
+                    if (result !is PhotoAttempt.Taken) continue
+                    val sample = result.sample
                     assertTrue("Unexpected crop ${sample.frame.photoUv}",sample.colors.count { it == 0 } < sample.colors.size/100)
                     recording.append(sample)
                 }

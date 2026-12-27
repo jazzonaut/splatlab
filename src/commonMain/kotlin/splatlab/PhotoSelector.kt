@@ -6,7 +6,7 @@ internal enum class PhotoIssue(val key: String, val hint: String) {
     DARK("tooDark","Add light so the camera can see details."),
     GLARE("glare","Move away from glare or bright light."),
     BLUR("blur","Hold steady and let the camera focus."),
-    DETAIL("insufficientDetail","Include more detail, like edges or patterns."),
+    DETAIL("insufficientDetail","Include edges or patterns in different parts of the view."),
     OVERLAP("insufficientOverlap","Go back to the last view, then move slowly until the count goes up."),
     MATCHES("weakMatches","Too few details match. Pause with the same edges in view."),
     MOTION("waitingForMovement","Take a small step sideways.")
@@ -34,8 +34,10 @@ internal class PhotoSelector(mode: ScanMode) {
         if (b.dark > .87) return PhotoDecision(PhotoIssue.DARK)
         if (b.bright > .87) return PhotoDecision(PhotoIssue.GLARE)
         val a = last
-        if (b.probes.size < 4)
-            return PhotoDecision(PhotoIssue.DETAIL)
+        // Every accepted view becomes the next reference. A single region
+        // can never meet the two-region match requirement, even on a retry.
+        if (b.probes.size < 4 || b.regionCount < 2)
+            return PhotoDecision(PhotoIssue.DETAIL,probes=b.probes.size)
         if (a != null && b.sharp < sharpness.sorted()[sharpness.size/2]*.18) {
             failures++
             return PhotoDecision(PhotoIssue.BLUR)
@@ -80,6 +82,7 @@ internal class PhotoSelector(mode: ScanMode) {
 }
 
 private const val R = 3
+private const val MIN_VARIANCE = 49*49*4
 
 private class SelectionView(sample: Sample) {
     val pose = sample.frame.scanFromCameraGL
@@ -102,6 +105,7 @@ private class SelectionView(sample: Sample) {
     val crop = sample.frame.objectCrop && sample.frame.depth?.source != "arcore-features"
     val probes = ArrayList<Int>(80)
     val regions = IntArray(80)
+    val regionCount get() = regions.fold(0) { mask,bit -> mask or bit }.countOneBits()
     val dark: Double
     val bright: Double
     val sharp: Double
@@ -179,8 +183,19 @@ private class SelectionView(sample: Sample) {
             // Preserve precise corner locations for high-contrast detail.
             val strong = high-low >= 60 && peakScore >= 24
             if (strong || score >= max(threshold,noiseFloor)) {
+                // Ignore isolated pixels too faint to pass the matcher's
+                // patch contrast check, even when they pass the edge test.
+                val p = if (strong) peak else best
+                var sum = 0
+                var squares = 0
+                for (dy in -R..R) for (dx in -R..R) {
+                    val v = gray[p+dy*w+dx]
+                    sum += v
+                    squares += v*v
+                }
+                if (49*squares-sum*sum < MIN_VARIANCE) continue
                 regions[probes.size] = 1 shl (row/2*5+col/2)
-                probes.add(if (strong) peak else best)
+                probes.add(p)
             }
         }
         // A gain change scales both energies equally. Blur primarily removes
@@ -222,7 +237,7 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
                 variance += v*v
             }
             norm = sqrt(variance/49)
-            if (norm < 49*2) continue
+            if (variance < 49.0*MIN_VARIANCE) continue
             val ray = b.pose.rotate(a.k.unproject(x,y,1.0,a.pose)-a.pose.center,true)
             var best = if (denoise) .85 else .76
             var range = 0.0
@@ -277,7 +292,7 @@ private class PhotoLink(val a: SelectionView, val b: SelectionView, denoise: Boo
             dot += patch[j++]*v
         }
         val variance = 49*squares-sum*sum
-        return if (variance < 49*49*4) 0.0 else dot/(norm*sqrt(variance.toDouble()))
+        return if (variance < MIN_VARIANCE) 0.0 else dot/(norm*sqrt(variance.toDouble()))
     }
 
     private fun visible(from: SelectionView, to: SelectionView, fallback: Double): Double {

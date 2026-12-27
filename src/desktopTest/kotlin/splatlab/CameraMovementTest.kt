@@ -58,5 +58,15 @@ class CameraMovementTest {
         assertEquals(MoveArrow.DOWN,arrow(room.copy(upper=15)))
         assertEquals(MoveArrow.LEFT,arrow(room.copy(upper=15,lower=15)))
         assertNull(arrow(room.copy(upper=15,lower=15,camera=origin)))
+        // Missing depth must not lock a photo-only scan into the initial step.
+        val rgb = room.copy(surfaces=emptyList())
+        assertEquals(MoveArrow.UP,arrow(rgb))
+        assertEquals(MoveArrow.DOWN,arrow(rgb.copy(upper=15)))
+        assertEquals(RoomStage.DONE,rgb.copy(upper=15,lower=15,camera=origin).stage())
+    }
+
+    @Test fun fullObjectCorrectsAnUpwardAndADownwardTiltInOppositeDirections() {
+        assertEquals(MoveArrow.DOWN,next(ScanMode.FULL,elevation=-82.0)?.arrow)
+        assertEquals(MoveArrow.UP,next(ScanMode.FULL,elevation=82.0)?.arrow)
     }
 }

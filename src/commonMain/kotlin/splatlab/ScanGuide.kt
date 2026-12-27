@@ -26,6 +26,10 @@ internal const val SECTORS = 24
 internal data class ViewDirection(val heading: Double, val elevation: Double) {
     val levelEnough get() = abs(elevation) < 75
 
+    // The camera looks along -Z, so a positive Z elevation means aiming down.
+    fun levelCorrection() = if (elevation > 0) CameraMovement(MoveArrow.UP,"Aim higher")
+        else CameraMovement(MoveArrow.DOWN,"Aim lower")
+
     companion object {
         fun fromCameraZ(z: FloatArray) = ViewDirection(
             atan2(z[0].toDouble(),z[2].toDouble())*180/PI,
@@ -124,7 +128,7 @@ internal class ScanGuide(val mode: ScanMode) {
 
     fun hint(stats: CoverageStats, view: ViewDirection, amber: Boolean): String = when {
         mode == ScanMode.ROOM -> progress.room?.hint() ?: "Walk slowly along a wall"
-        mode == ScanMode.FULL && !view.levelEnough -> "Lower the phone to the side of the object."
+        mode == ScanMode.FULL && !view.levelEnough -> "${view.levelCorrection().label} to see the side of the object."
         mode == ScanMode.FULL && progress.directions == SECTORS ->
             if (progress.extra == 0) "Now lift the phone and aim down at the top."
             else "Check the top and bottom, then save."

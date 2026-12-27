@@ -32,6 +32,43 @@ class ScanCoachTest {
         }
     }
 
+    @Test fun roomShowsChecksAndCanResumeAfterSaveFailure() {
+        assumeTrue(emulatorCamera && InstrumentationRegistry.getArguments().getString("virtualCamera") == "true")
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val existing = app.cacheDir.listFiles()!!.toSet()
+        val intent = Intent(app,CaptureActivity::class.java).putExtra("mode","Room")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ActivityScenario.launch<CaptureActivity>(intent).use {
+            // Separate ARCore tracking startup from the first-photo timeout.
+            ui.waitUntil(60000) { ui.onAllNodesWithText("Ready").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("Start scanning").performClick()
+            ui.waitUntil(30000) { ui.onAllNodesWithText("Save scan").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("Pause").performClick()
+            ui.onNodeWithText("Options").performClick()
+            ui.onNodeWithText("Scan details").performClick()
+            ui.onNodeWithText("Photos saved · ",substring=true).assertExists()
+            ui.onNodeWithText(" · Photos ",substring=true).assertExists()
+            ui.onNodeWithText("Close").performClick()
+            // Make only this test recording's staged JPEG unavailable.
+            val folder = app.cacheDir.listFiles()!!.single { it !in existing && it.name.startsWith("camera-") }
+            val jpeg = folder.resolve("1.jpg")
+            val hidden = folder.resolve("1.hidden")
+            assertTrue(jpeg.renameTo(hidden))
+            try {
+                ui.onNodeWithText("Save scan").performClick()
+                ui.onNodeWithText("Save anyway").performClick()
+                ui.waitUntil(10000) { ui.onAllNodesWithText("Retry save").fetchSemanticsNodes().isNotEmpty() }
+            } finally {
+                assertTrue(hidden.renameTo(jpeg))
+            }
+            ui.onNodeWithText("Close").performClick()
+            ui.onNodeWithText("Resume").assertIsEnabled().performClick()
+            // A live renderer must keep reporting progress even at a fixed pose.
+            ui.waitUntil(60000) { ui.onAllNodesWithText("No new photos").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("Pause").assertIsDisplayed()
+        }
+    }
+
     @Test fun virtualScanStartsPausesAndExplainsEarlySave() {
         assumeTrue(emulatorCamera && InstrumentationRegistry.getArguments().getString("virtualCamera") == "true")
         val app = InstrumentationRegistry.getInstrumentation().targetContext
@@ -85,6 +122,7 @@ class ScanCoachTest {
             ui.onNodeWithText("Options").performClick()
             ui.onNodeWithText("Depth view").assertIsDisplayed()
             ui.onNodeWithText("Scan details").performClick()
+            ui.onNodeWithText("Photos saved · ",substring=true).assertExists()
             ui.onNodeWithText("Close").performClick()
             ui.onNodeWithText("Resume").assertIsDisplayed()
             ui.onNodeWithText("Save scan").performClick()

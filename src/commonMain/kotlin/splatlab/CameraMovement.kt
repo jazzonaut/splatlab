@@ -11,6 +11,7 @@ internal fun cameraMovement(mode: ScanMode, frames: List<Frame>, screen: Pose,
                             progress: GuideProgress, view: ViewDirection,
                             recover: Boolean = false): CameraMovement? {
     if (frames.isEmpty() || frames.size >= mode.frameLimit) return null
+    if (mode == ScanMode.FULL && !view.levelEnough) return view.levelCorrection()
     val last = frames.last().scanFromCameraGL
     fun local(delta: Vec) = screen.rotate(delta,inverse=true)
     fun horizontal(sign: Int, verb: String, returning: Boolean = false) =
@@ -63,7 +64,6 @@ internal fun cameraMovement(mode: ScanMode, frames: List<Frame>, screen: Pose,
 
     return when (mode) {
         ScanMode.FULL -> when {
-            !view.levelEnough -> CameraMovement(MoveArrow.DOWN,"Lower phone")
             progress.directions == SECTORS -> if (progress.extra == 0)
                 CameraMovement(MoveArrow.UP,"Lift phone") else null
             else -> horizontal(if (progress.current >= 0 && progress.sectors and (1 shl progress.current) != 0)

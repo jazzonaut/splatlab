@@ -67,10 +67,13 @@ internal fun RoomPlan(map: RoomMap, modifier: Modifier, compact: Boolean = false
             }
             Text("You are at the arrow",style=MaterialTheme.typography.labelSmall,color=Color.White)
             if (!compact) {
-                Text("Start at the white dot",style=MaterialTheme.typography.labelSmall,color=Color.White)
-                Text("Yellow dots need another view",style=MaterialTheme.typography.labelSmall,color=teal)
-                Text("Blank areas may need photos",
-                    style=MaterialTheme.typography.labelSmall,color=Color.White)
+                Text("The outer dot shows where you aim",style=MaterialTheme.typography.labelSmall,color=Color.White)
+                if (map.path.isNotEmpty())
+                    Text("The white dot on the path is your start",style=MaterialTheme.typography.labelSmall,color=Color.White)
+                if (map.surfaces.isNotEmpty())
+                    Text("Yellow dots need another view",style=MaterialTheme.typography.labelSmall,color=gold)
+                else if (map.path.isNotEmpty())
+                    Text("No depth dots yet. Your photos still count.",style=MaterialTheme.typography.labelSmall,color=teal)
             }
         }
     }
