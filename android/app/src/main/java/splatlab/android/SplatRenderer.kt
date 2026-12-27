@@ -10,12 +10,15 @@ import kotlin.math.*
 import splatlab.SplatModel
 
 internal data class Orbit(val yaw: Float = 0f, val pitch: Float = 0f, val zoom: Float = 1f,
-                          val eye: splatlab.Vec? = null)
+                          val eye: splatlab.Vec? = null, val focal: Float = 1.13f*.77f,
+                          val textures: List<RoomTexture> = emptyList())
 
 internal class SplatRenderer(model: SplatModel, private val failed: () -> Unit) : GLSurfaceView.Renderer {
     @Volatile var model = model
     @Volatile var orbit = Orbit()
     private var program = 0
+    private var splatBuffer = 0
+    private var textures: RoomTextures? = null
     private var width = 1
     private var height = 1
     private val order = LongArray(SplatModel.LIMIT)
@@ -32,18 +35,24 @@ internal class SplatRenderer(model: SplatModel, private val failed: () -> Unit) 
             check(ok[0] == GL_TRUE) { glGetShaderInfoLog(shader) }
             return shader
         }
-        try {
+        fun link(v: String,f: String): Int {
             val id = glCreateProgram()
-            glAttachShader(id,compile(GL_VERTEX_SHADER,vertex))
-            glAttachShader(id,compile(GL_FRAGMENT_SHADER,fragment))
+            glAttachShader(id,compile(GL_VERTEX_SHADER,v))
+            glAttachShader(id,compile(GL_FRAGMENT_SHADER,f))
             glLinkProgram(id)
             val ok = IntArray(1)
             glGetProgramiv(id,GL_LINK_STATUS,ok,0)
             check(ok[0] == GL_TRUE) { glGetProgramInfoLog(id) }
+            return id
+        }
+        try {
+            val id = link(vertex,fragment)
+            textures = RoomTextures(link(RoomTextures.VERTEX,RoomTextures.FRAGMENT))
             glUseProgram(id)
             val vbo = IntArray(1)
             glGenBuffers(1,vbo,0)
-            glBindBuffer(GL_ARRAY_BUFFER,vbo[0])
+            splatBuffer = vbo[0]
+            glBindBuffer(GL_ARRAY_BUFFER,splatBuffer)
             for (i in 0..4) {
                 glEnableVertexAttribArray(i)
                 glVertexAttribPointer(i,if (i == 4) 4 else 3,GL_FLOAT,false,SplatModel.STRIDE*4,i*12)
@@ -66,8 +75,10 @@ internal class SplatRenderer(model: SplatModel, private val failed: () -> Unit) 
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        glClear(GL_COLOR_BUFFER_BIT)
+        glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         if (program == 0) return
+        glUseProgram(program)
+        glBindBuffer(GL_ARRAY_BUFFER,splatBuffer)
         val model = this.model
         val camera = orbit
         val cy = cos(camera.yaw); val sy = sin(camera.yaw)
@@ -90,13 +101,14 @@ internal class SplatRenderer(model: SplatModel, private val failed: () -> Unit) 
         val eye = camera.eye
         if (eye == null) glUniform3fv(uniform("center"),1,model.center,0)
         else glUniform3f(uniform("center"),eye.x.toFloat(),eye.y.toFloat(),eye.z.toFloat())
-        glUniform1f(uniform("lensZoom"),if (eye == null) 1f else camera.zoom*.77f)
+        glUniform1f(uniform("lensZoom"),if (eye == null) 1f else camera.zoom*camera.focal/1.13f)
         glUniform3fv(uniform("back"),1,back,0)
         glUniform3f(uniform("rightDir"),cy,0f,-sy)
         glUniform3f(uniform("upDir"),-sy*sp,cp,-cy*sp)
         glUniform2f(uniform("viewport"),width.toFloat(),height.toFloat())
         glUniform1f(uniform("distanceToCenter"),if (eye != null) 0f else model.radius*3.4f/camera.zoom)
         glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,model.count)
+        textures?.draw(camera.textures,camera,width,height)
         if (glGetError() != GL_NO_ERROR) {
             program = 0
             failed()

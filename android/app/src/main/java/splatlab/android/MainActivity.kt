@@ -80,6 +80,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val denseRoom = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val id = selected
+        if (uri != null && id != null) saveOutput(uri) {
+            writeDenseRoom(readScan(filesDir.resolve("scans/$id")),it)
+        }
+    }
+
     private val dataset = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val id = selected
         if (uri != null && id != null) {
@@ -173,7 +180,8 @@ class MainActivity : ComponentActivity() {
                     SplatViewer(uri,id?.let { filesDir.resolve("scans/$it") }) { splatUri = null }
                 } else if (id != null) {
                     SavedScan(filesDir.resolve("scans/$id"), { selected = null },
-                        { dataset.launch("scan-$id.zip") }, { launchPly(it,id) },trainer,{ splatUri = Uri.fromFile(it) },::export,{ roomMesh.launch("room-$id.zip") })
+                        { dataset.launch("scan-$id.zip") }, { launchPly(it,id) },trainer,{ splatUri = Uri.fromFile(it) },::export,
+                        { roomMesh.launch("room-$id.zip") },{ denseRoom.launch("room-$id-dense.ply") },exports > 0)
                 } else if (inReplay) {
                     BackHandler { inReplay = false }
                     Studio(synthetic, "F0", onCursor = { cursor ->
@@ -257,7 +265,8 @@ fun readScan(folder: File): ScanDirectory = object : ScanDirectory(folder,::came
 
 @Composable
 private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Replay) -> String,
-                      trainer: Reconstruction, open: (File) -> Unit, export: (Uri,File) -> Unit, mesh: () -> Unit) {
+                      trainer: Reconstruction, open: (File) -> Unit, export: (Uri,File) -> Unit,
+                      mesh: () -> Unit, densePly: () -> Unit, exporting: Boolean) {
     var viewer by rememberSaveable { mutableStateOf(false) }
     var index by rememberSaveable { mutableIntStateOf(0) }
     val result by produceState<Result<Replay>?>(null,folder) {
@@ -359,7 +368,17 @@ private fun SavedScan(folder: File, back: () -> Unit, zip: () -> Unit, ply: (Rep
                         if (replay.source.isRoom) {
                             val dense = frames.any { f -> f.depth?.let { it.source != "arcore-features" } == true }
                             if (dense) {
-                                OutlinedButton(onClick = mesh,modifier = Modifier.fillMaxWidth(),enabled = !trainer.running) {
+                                if (exporting) {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    Text("Saving export…",style=MaterialTheme.typography.bodySmall)
+                                }
+                                if (frames.any { it.supportsDensePly() }) {
+                                    OutlinedButton(onClick = densePly,modifier = Modifier.fillMaxWidth(),enabled = !trainer.running && !exporting) {
+                                        Text("Export dense splat PLY")
+                                    }
+                                    Text("For desktop Gaussian viewers. Up to 276 MB. May exceed this app’s viewer limit.",style=MaterialTheme.typography.bodySmall)
+                                }
+                                OutlinedButton(onClick = mesh,modifier = Modifier.fillMaxWidth(),enabled = !trainer.running && !exporting) {
                                     Text("Export textured mesh ZIP")
                                 }
                                 Text("Includes camera images. Unzip and open room.obj with its materials. Depth gaps may leave holes.",style=MaterialTheme.typography.bodySmall)

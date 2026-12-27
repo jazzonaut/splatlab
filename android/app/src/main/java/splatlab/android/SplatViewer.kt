@@ -24,6 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import splatlab.SplatModel
+import splatlab.ScanDirectory
+import splatlab.textureViews
+import kotlinx.coroutines.ensureActive
 import splatlab.Pose
 import splatlab.Vec
 import kotlin.math.*
@@ -36,7 +39,8 @@ internal fun SplatViewer(uri: Uri, folder: java.io.File? = null, back: () -> Uni
     var error by remember(uri) { mutableStateOf<String?>(null) }
     var name by remember(uri) { mutableStateOf("Gaussian PLY") }
     var model by remember(uri) { mutableStateOf<SplatModel?>(null) }
-    var path by remember(uri) { mutableStateOf(emptyList<Pose>()) }
+    var room by remember(uri) { mutableStateOf<ScanDirectory?>(null) }
+    var available by remember(uri) { mutableStateOf(emptyList<Int>()) }
     LaunchedEffect(uri) {
         try {
             val (label, scene) = withContext(Dispatchers.IO) {
@@ -45,9 +49,16 @@ internal fun SplatViewer(uri: Uri, folder: java.io.File? = null, back: () -> Uni
                 }
                 label to checkNotNull(resolver.openInputStream(uri)).use { SplatModel.read(it) }
             }
-            if (folder != null) path = withContext(Dispatchers.IO) {
-                val scan = readScan(folder)
-                if (scan.isRoom) scan.frames.map { it.scanFromCameraGL } else emptyList()
+            if (folder != null) {
+                val scan = withContext(Dispatchers.IO) { readScan(folder).takeIf { it.isRoom } }
+                if (scan != null) {
+                    available = withContext(Dispatchers.IO) {
+                        scan.frames.indices.filter { i ->
+                            scan.frames[i].depth?.let { it.source != "arcore-features" } == true && scan.hasTexture(i)
+                        }
+                    }
+                    room = scan
+                }
             }
             name = label ?: name
             model = scene
@@ -72,7 +83,7 @@ internal fun SplatViewer(uri: Uri, folder: java.io.File? = null, back: () -> Uni
                 when {
                     error != null -> Text(error.orEmpty(),Modifier.padding(24.dp))
                     scene == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else -> OrbitView(scene,path) { error = "Could not render this model with OpenGL ES 3." }
+                    else -> OrbitView(scene,room,available) { error = "Could not render this model with OpenGL ES 3." }
                 }
             }
         }
@@ -80,18 +91,55 @@ internal fun SplatViewer(uri: Uri, folder: java.io.File? = null, back: () -> Uni
 }
 
 @Composable
-private fun ColumnScope.OrbitView(scene: SplatModel, path: List<Pose>, failed: () -> Unit) {
+private fun ColumnScope.OrbitView(scene: SplatModel, room: ScanDirectory?, available: List<Int>, failed: () -> Unit) {
+    val path = remember(room) { room?.frames?.map { it.scanFromCameraGL }.orEmpty() }
+    var textured by rememberSaveable { mutableStateOf(true) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var inside by rememberSaveable { mutableStateOf(path.isNotEmpty()) }
-    var position by rememberSaveable { mutableIntStateOf(0) }
-    val eye = if (inside) path.getOrNull(position) else null
-    val axis = eye?.rotate(Vec(0.0,0.0,1.0))
+    var slide by rememberSaveable { mutableFloatStateOf(0f) }
+    val position = slide.roundToInt()
+    val axisZ = Vec(0.0,0.0,1.0)
+    // Interpolate camera positions so the textured geometry shows parallax
+    // between measured poses as well as at the captured views.
+    fun interpolate(get: (Pose)->Vec): Vec? {
+        if (!inside || path.isEmpty()) return null
+        val i = slide.toInt().coerceIn(path.indices)
+        val t = (slide-i).toDouble()
+        return get(path[i])*(1-t)+get(path[min(i+1,path.lastIndex)])*t
+    }
+    val eye = interpolate { it.center }
+    val axis = interpolate { it.rotate(axisZ) }
     val heading = if (axis == null) 0f else atan2(axis.x,axis.z).toFloat()
     val tilt = if (axis == null) 0f else asin(axis.y.coerceIn(-1.0,1.0)).toFloat()
     var yaw by rememberSaveable { mutableFloatStateOf(0f) }
     var pitch by rememberSaveable { mutableFloatStateOf(0f) }
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }
+    val azimuth = heading+yaw
+    val elevation = (tilt+pitch).coerceIn(-1.55f,1.55f)
+    val back = Vec((sin(azimuth)*cos(elevation)).toDouble(),sin(elevation).toDouble(),
+        (cos(azimuth)*cos(elevation)).toDouble())
+    val sources = if (textured && room != null && eye != null)
+        textureViews(room.frames,available,eye,back) else emptyList()
+    var loaded by remember(room) { mutableStateOf(emptyMap<Int,RoomTexture>()) }
+    var unavailable by remember(room,sources) { mutableStateOf(false) }
+    LaunchedEffect(room,sources) {
+        if (room == null) return@LaunchedEffect
+        loaded = loaded.filterKeys { it in sources }
+        for (id in sources) {
+            if (id in loaded) continue
+            val photo = withContext(Dispatchers.IO) {
+                try { loadTexture(room,id) } catch (e: java.io.IOException) { null }
+                catch (e: IllegalArgumentException) { null }
+            } ?: continue
+            ensureActive()
+            loaded = loaded + (id to photo)
+        }
+        unavailable = loaded.isEmpty()
+    }
+    val frame = room?.frames?.getOrNull(position)
+    val focal = if (frame == null || available.isEmpty()) .77f*1.13f else
+        (frame.intrinsicsPx.fy/frame.imageSize.min()).toFloat().coerceIn(.75f,2.5f)
     val renderer = remember(scene) { SplatRenderer(scene) { scope.launch { failed() } } }
     val view = remember(renderer) {
         GLSurfaceView(context).apply {
@@ -111,7 +159,7 @@ private fun ColumnScope.OrbitView(scene: SplatModel, path: List<Pose>, failed: (
     }
     Box(Modifier.weight(1f).fillMaxWidth()) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize(), update = {
-            renderer.orbit = Orbit(heading+yaw,(tilt+pitch).coerceIn(-1.55f,1.55f),zoom,eye?.center)
+            renderer.orbit = Orbit(azimuth,elevation,zoom,eye,focal,sources.mapNotNull { id -> loaded[id] })
             it.requestRender()
         })
         Box(Modifier.fillMaxSize().semantics { contentDescription = "3D splat view" }.pointerInput(scene) {
@@ -122,17 +170,24 @@ private fun ColumnScope.OrbitView(scene: SplatModel, path: List<Pose>, failed: (
             }
         })
     }
-    Column(Modifier.fillMaxWidth().padding(12.dp),horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp),horizontalAlignment = Alignment.CenterHorizontally) {
         if (path.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FilterChip(inside,{
                     inside = !inside
                     yaw = 0f; pitch = 0f; zoom = 1f
                 },{ Text("Inside room") })
-                if (inside) Text("   View "+(position+1)+" / "+path.size)
+                if (inside && available.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(textured,{ textured = !textured },{ Text("Photo textures") })
+                }
+                if (inside) Text("   View "+(position+1)+" / "+path.size,style=MaterialTheme.typography.bodySmall)
             }
-            if (inside) Slider(position.toFloat(),{ position = it.roundToInt() },
-                valueRange=0f..path.lastIndex.toFloat(),steps=max(0,path.size-2))
+            if (inside && path.size > 1) Slider(slide,{ slide = it },
+                onValueChangeFinished = { slide = slide.roundToInt().toFloat() },
+                valueRange=0f..path.lastIndex.toFloat())
+            if (inside && textured && available.isNotEmpty() && (sources.isEmpty() || unavailable))
+                Text("Showing splats outside photo coverage",style=MaterialTheme.typography.bodySmall)
         }
         Text(if (inside) "Drag to look around · Slide to move" else "Drag to orbit · Pinch to zoom",style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(8.dp))

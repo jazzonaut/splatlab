@@ -381,10 +381,7 @@ internal class AdaptiveSplats(model: SplatModel, private val capacity: Int) {
 
     fun save(file: File) {
         file.outputStream().buffered().use { out ->
-            val names = "x y z scale_0 scale_1 scale_2 opacity rot_0 rot_1 rot_2 rot_3 f_dc_0 f_dc_1 f_dc_2"
-            val header = "ply\nformat binary_little_endian 1.0\nelement vertex $count\n"+
-                names.split(" ").joinToString("") { "property float $it\n" }+"end_header\n"
-            out.write(header.toByteArray())
+            out.write(gaussianHeader(count))
             val row = ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN)
             for (i in 0 until count) {
                 val k = i*16

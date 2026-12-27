@@ -70,6 +70,9 @@ open class ScanDirectory(directory: File, private val decode: (File, Int, Int) -
         return uv.size == 6 && uv.all { it.isFinite() } && root.resolve(original(index)).isFile
     }
 
+    internal fun textureFile(index: Int): File? =
+        if (hasTexture(index)) input(original(index)) else null
+
     internal fun copyPhoto(index: Int,output: java.io.OutputStream) {
         input(if (hasTexture(index)) original(index) else frames[index].rgb).inputStream().use { it.copyTo(output) }
     }

@@ -5,6 +5,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.*
 
+private const val PLY_FIELDS = "x y z scale_0 scale_1 scale_2 opacity rot_0 rot_1 rot_2 rot_3 f_dc_0 f_dc_1 f_dc_2"
+
+internal fun gaussianHeader(count: Int): ByteArray =
+    ("ply\nformat binary_little_endian 1.0\nelement vertex $count\n"+
+        PLY_FIELDS.split(" ").joinToString("") { "property float $it\n" }+"end_header\n").toByteArray()
+
 /** Interleaved position, three scaled rotation columns and linear alpha with RGB. */
 class SplatModel private constructor(val data: FloatArray, val center: FloatArray, val radius: Float) {
     val count get() = data.size / STRIDE
@@ -65,7 +71,7 @@ class SplatModel private constructor(val data: FloatArray, val center: FloatArra
                     else -> error("Expected a Gaussian PLY with float attributes")
                 }
             }
-            val names = "x y z scale_0 scale_1 scale_2 opacity rot_0 rot_1 rot_2 rot_3 f_dc_0 f_dc_1 f_dc_2".split(" ")
+            val names = PLY_FIELDS.split(" ")
             require(count > 0 && fields.size == fields.distinct().size && fields.containsAll(names) &&
                 fields.all { it in names || it in listOf("nx","ny","nz") }) { "Expected a degree-zero Gaussian PLY" }
             val offset = names.map { fields.indexOf(it)*4 }

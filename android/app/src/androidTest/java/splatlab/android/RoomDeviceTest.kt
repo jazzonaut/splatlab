@@ -14,6 +14,82 @@ import kotlin.math.*
 class RoomDeviceTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    // Optional real-device fixture. Keep private captures in the app cache.
+    @Test fun compareRoomTextureWithSplats() {
+        val root = ui.activity.cacheDir.resolve("room-texture-fixture")
+        val model = root.resolve("model.ply")
+        org.junit.Assume.assumeTrue(model.isFile)
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent { SplatViewer(android.net.Uri.fromFile(model),root) {} }
+        }
+        ui.waitUntil(15000) { ui.onAllNodesWithText("Photo textures").fetchSemanticsNodes().isNotEmpty() }
+        val chip = ui.onNodeWithText("Photo textures").assertIsSelected()
+        fun move(value: Float) {
+            val action = androidx.compose.ui.semantics.SemanticsActions.SetProgress
+            ui.onNode(SemanticsMatcher.keyIsDefined(action)).performSemanticsAction(action) { it(value) }
+        }
+        fun findSurface(v: android.view.View): android.opengl.GLSurfaceView? {
+            if (v is android.opengl.GLSurfaceView) return v
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) {
+                findSurface(v.getChildAt(i))?.let { return it }
+            }
+            return null
+        }
+        fun capture(name: String,previous: Long = 0L): Long {
+            ui.waitForIdle()
+            ui.onNodeWithContentDescription("3D splat view").assertIsDisplayed()
+            // Compose can be idle while the GL surface is still blank or
+            // presenting the previous frame on slow software renderers.
+            val surface = ui.runOnIdle { checkNotNull(findSurface(ui.activity.window.decorView)) }
+            repeat(3) {
+                Thread.sleep(300)
+                ui.waitForIdle()
+                val fence = java.util.concurrent.CountDownLatch(1)
+                surface.queueEvent {
+                    android.opengl.GLES30.glFinish()
+                    fence.countDown()
+                }
+                assertTrue(fence.await(20,java.util.concurrent.TimeUnit.SECONDS))
+            }
+            var last = 0L
+            var stable = 0
+            ui.waitUntil(20000) {
+                Thread.sleep(350)
+                val image = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+                var detail = 0L
+                for (y in image.height/4 until image.height*2/3 step 4) {
+                    for (x in image.width/8 until image.width*7/8 step 4) {
+                        fun green(at: Int) = android.graphics.Color.green(image.getPixel(at,y))
+                        detail += abs(green(x+2)-green(x))
+                    }
+                }
+                stable = if (detail > 0 && detail != previous && detail == last) stable+1 else 0
+                last = detail
+                if (stable >= 2) root.resolve("$name.png").outputStream().use {
+                    assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it))
+                }
+                image.recycle()
+                stable >= 2
+            }
+            return last
+        }
+        val index = (readScan(root).frames.size-6).coerceAtLeast(0).toFloat()
+        chip.performClick().assertIsNotSelected()
+        move(index)
+        val splats = capture("room-splats")
+        chip.performClick().assertIsSelected()
+        val textured = capture("room-textured",splats)
+        assertTrue("Expected more detail with photos ($textured vs $splats)",textured > splats)
+        ui.onNodeWithContentDescription("3D splat view").performTouchInput { swipeLeft() }
+        ui.onNodeWithText("Reset").performClick()
+        assertTrue(capture("room-restored") > splats)
+        val file = root.resolve("test-dense.ply")
+        try {
+            val n = file.outputStream().use { writeDenseRoom(readScan(root),it) }
+            assertEquals(gaussianHeader(n).size+56L*n,file.length())
+        } finally { file.delete() }
+    }
+
     @Test fun recoveryShowsTheLastSavedPhotoInPortrait() {
         val reference = RoomReference(orbitRecording().read(0),90)
         val cue = CameraCue("Match the last photo.",warning=true,stalled=true,reference=reference)
